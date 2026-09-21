@@ -11,6 +11,9 @@ description: >-
 
 # onecall — one call per dependency layer
 
+**Invoked with a question?** Before the first call, write the list of pieces and their layers,
+then make one labelled call per layer (§ The method).
+
 ## Why
 
 Every tool call re-sends the entire context window. Measured on 161 real sessions (13 021
@@ -40,7 +43,13 @@ three calls. Splitting only adds round-trips.
 3. **Bound every piece by construction.** `head -N | cut -c1-M` makes a piece at most N×M chars;
    keep the sum of N×M under **25 000**. Unknown size: `head -c K`. Failing piece: `2>&1`.
    Slice by stable text markers (`sed -n '/^## Fases/,/^## Next/p'`), never by line numbers,
-   which need a previous call to learn.
+   which need a previous call to learn. In source files the marker is an anchor plus context:
+   `grep -n -A4 'return (f"onecall' hooks/posttool.py | cut -c1-240` fetches the match and its
+   body in the same layer, where `grep` for line numbers then `sed -n 'N,Mp'` costs two.
+   **Under RTK** (`~/.claude/RTK.md`) `grep` is rewritten to `rg`: BRE `\|` becomes a literal
+   pipe and matches nothing without an error, long lines are elided, `-h` means help. Use one
+   fixed anchor or `grep -E 'a|b'`; for anything harder, `python -c` or `rtk proxy grep`. An
+   empty result from a grep with alternation is a tooling suspect before it is a finding.
 4. **Spend the leftover on the next layer.** Needed pieces came to 8k? The other ~17k carries the
    layer-1 pieces you can already predict, probes for both branches when the next step depends on
    an answer, and a cheap count (`grep -c`, `wc -c`) before any big sample. A speculative piece

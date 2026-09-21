@@ -42,9 +42,13 @@ def program(cmd):
 
 
 def follows(prev_cmd, prev_out, cmd):
-    """cmd depends on the previous call: a retry of it, or reuses a token its output produced."""
-    return program(prev_cmd) == program(cmd) or any(
-        t in prev_out and t not in prev_cmd for t in TOKEN.findall(cmd))
+    """cmd depends on the previous call: a retry of it (same program, or an empty/tiny result),
+    reuses a token its output produced, or slices near a line number it printed (90,116 after 94)."""
+    if program(prev_cmd) == program(cmd) or len(prev_out.strip()) < 80:
+        return True
+    seen = {int(n) for n in re.findall(r"\d+", prev_out) if n not in prev_cmd}
+    return any(t in prev_out and t not in prev_cmd for t in TOKEN.findall(cmd)) or any(
+        abs(int(n) - s) <= 20 for n in re.findall(r"\b\d{2,}\b", cmd) for s in seen)
 
 
 def siblings(transcript, tool_use_id, tail=262144):
@@ -169,22 +173,25 @@ def selftest():
     assert ACTION.search("git commit -m x") and not ACTION.search("git log -3")
     assert follows("grep -n foo a.py", "a.py:244: foo", "sed -n '244,250p' a.py")  # line number from output
     assert follows("pwsh t.ps1 open", "err", "pwsh t.ps1 open --retry")  # retry
-    assert not follows("ls", "abc", "pwd")
+    assert follows("grep -nE 'a|b' p.py", "", "python - <<'EOF'")  # empty result: a retry
+    big = "x" * 100
+    assert follows("python find.py", big + " lines 94/99/112", "sed -n '90,116p' posttool.py")  # near, no shared token
+    assert not follows("ls", big, "pwd") and not follows("ls", big + " 94", "sed -n '300,320p' y")
     u = {}  # a new user turn and a dependent call both reset the streak
-    classify(u, "ls", o(1), prompt="p1"); classify(u, "pwd", o(1), prompt="p1"); assert u["streak"] == 2
-    classify(u, "whoami", o(1), prompt="p2"); assert u["streak"] == 1
+    classify(u, "ls", o(99), prompt="p1"); classify(u, "pwd", o(99), prompt="p1"); assert u["streak"] == 2
+    classify(u, "whoami", o(99), prompt="p2"); assert u["streak"] == 1
     classify(u, "grep -n foo a.py", "a.py:244: foo", prompt="p2"); assert u["streak"] == 2
     assert classify(u, "sed -n '244,250p' a.py", o(9), prompt="p2") is None and u["streak"] == 1
     p = {}  # parallel calls in one request never build a streak
     assert all(classify(p, f"ls {i}", o(100), batch=3) is None for i in range(5)) and p["streak"] == 0
     r = {}  # siblings flushed late: the first sees batch=1, the later ones undo its step
-    assert classify(r, "ls", o(1), 1, "q1") is None and classify(r, "pwd", o(1), 1, "q2") is None
-    assert classify(r, "id", o(1), 1, "q3") is not None  # 3rd distinct request: nudge
+    assert classify(r, "ls", o(99), 1, "q1") is None and classify(r, "pwd", o(99), 1, "q2") is None
+    assert classify(r, "id", o(99), 1, "q3") is not None  # 3rd distinct request: nudge
     r = {"streak": 1}
-    classify(r, "i", o(1), 1, "p"); assert r["streak"] == 2
-    assert classify(r, "j", o(1), 1, "p") is None and r["streak"] == 1
-    assert classify(r, "k", o(1), 3, "p") is None and r["streak"] == 1
-    assert classify(r, "z", o(1), 1, None) is None and r["streak"] == 2  # unknown rid never merges
+    classify(r, "i", o(99), 1, "p"); assert r["streak"] == 2
+    assert classify(r, "j", o(99), 1, "p") is None and r["streak"] == 1
+    assert classify(r, "k", o(99), 3, "p") is None and r["streak"] == 1
+    assert classify(r, "z", o(99), 1, None) is None and r["streak"] == 2  # unknown rid never merges
     import tempfile as tf
     rows = [{"requestId": "r1", "message": {"content": [{"type": "tool_use", "id": i, "name": "Bash"}]}}
             for i in ("a", "b")] + [{"requestId": "r2", "message": {"content": [{"type": "tool_use", "id": "c", "name": "Bash"}]}}]
