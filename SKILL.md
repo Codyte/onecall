@@ -46,10 +46,11 @@ three calls. Splitting only adds round-trips.
    which need a previous call to learn. In source files the marker is an anchor plus context:
    `grep -n -A4 'return (f"onecall' hooks/posttool.py | cut -c1-240` fetches the match and its
    body in the same layer, where `grep` for line numbers then `sed -n 'N,Mp'` costs two.
-   **Under RTK** (`~/.claude/RTK.md`) `grep` is rewritten to `rg`: BRE `\|` becomes a literal
-   pipe and matches nothing without an error, long lines are elided, `-h` means help. Use one
-   fixed anchor or `grep -E 'a|b'`; for anything harder, `python -c` or `rtk proxy grep`. An
-   empty result from a grep with alternation is a tooling suspect before it is a finding.
+   **Under RTK** (`~/.claude/RTK.md`) the hook rewrites `grep` to `rtk grep`: a `"` inside the
+   pattern matches nothing with no error (even via `rtk proxy`), matched lines are elided at 80
+   chars, `-h` prints help. `\|` and `-E 'a|b'` work; `command grep` is still rewritten.
+   `/usr/bin/grep` bypasses it (raw lines, quotes work). Otherwise write `.` for the `"`. An empty
+   grep result is a tooling suspect before it is a finding.
 4. **Spend the leftover on the next layer.** Needed pieces came to 8k? The other ~17k carries the
    layer-1 pieces you can already predict, probes for both branches when the next step depends on
    an answer, and a cheap count (`grep -c`, `wc -c`) before any big sample. A speculative piece
