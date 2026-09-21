@@ -1,61 +1,68 @@
-# Handoff · onecall · 2026-09-21
+# Handoff · onecall · 2026-09-21 (2)
 
 ## Goal
-Polish the new `onecall` skill (one bounded shell call per dependency layer): fix the hook's
-parallel-call false positive, calibrate it on real transcripts, make install repeatable, close
-the PowerShell cap. Items 5-6 below wait for a week of real use.
+Apply the field report from a tia-cli session: the skill + hook were active, yet 5 shell calls
+were spent where 2 were enough. Done when a replay of that session's calls needs ≤2 calls under
+the skill's guidance and the hook gives no false-positive nudge.
 
 ## State
-- HEAD: `a4ec39c` (repo `Codyte/onecall`, private, pushed). Super-repo `Codyte/skills` has it as
-  submodule (`e7785c5`, pushed); its other dirty submodules (handoff, navindex, tia) were left alone.
-- Live state: hook registered by hand in this machine's `~/.claude/settings.json` (`PostToolUse`,
-  matcher `Bash|PowerShell`, `python "C:/Users/Carlos_Ortiz/.agents/skills/onecall/hooks/posttool.py"`).
-  Writes `%TEMP%/onecall-<session>.json`. The other machine has neither the submodule checkout
-  nor the hook yet.
-- Done: SKILL.md (6-step method + measured numbers), hooks/posttool.py (`--selftest` ok),
-  scripts/audit.py (reproduced: 433 tok fixed/call, Bash cap 28 095–30 618), scripts/ab/
-  (A/B: 27-28 turns / ~730k tokens vs 3 turns / ~72k). Global `~/.claude/CLAUDE.md` rule and
-  memory `batch-tool-calls.md` now point here.
+- HEAD: `415473f`, pushed. Old steps 1-4 done this session:
+  - `3c8aea4` streak keyed by requestId. Parallel siblings flush to the transcript one by one,
+    so a later sibling undoes the first one's provisional step.
+  - `9ae25e6` streak counts only independent single-piece calls: it resets on a new user turn
+    (`prompt_id`), a retry (same program), a token from the previous output, multi-piece commands
+    and actions. Added `scripts/calibrate.py`, which replays `posttool.classify` itself.
+    Result: 0.5 nudges/100 calls, p50 0 per session, over 172 sessions / 11 364 calls.
+  - `bbe6f75` `scripts/install.py` (idempotent, `--check`, repairs a stale path, fail-closed).
+  - `415473f` the cap is **30 000 UTF-8 bytes** in both shells (probed). The hook uses
+    `persistedOutputSize` and counts U+FFFD as 1 byte. SKILL § The cap has been updated.
+- Live: hook registered on this machine and verified with `install.py --check` = ok.
 
 ## Decisions (and why)
-- Name `onecall`, private repo — user choice.
-- No `session-inject.json` entry — the host already discovers the skill via the
-  `~/.claude/skills` junction; injecting again only costs tokens.
-- Nudge thresholds (2 000 chars, 3 in a row) are guesses — step 2 replaces them with data.
-- A/B `task.txt` is tia-specific (verbs in `src/Tia.Cli/Dispatch.cs`); B2's only miss was a
-  bounded grep that found nothing and no verification layer — became method step 6.
+- Nudge thresholds SMALL=2000/STREAK=3 kept after adding the resets. At 2000/3 without the
+  resets: 16.8/100 calls, about half of them on dependent chains.
+- About half of the remaining nudges are sequential TIA operations (single-session API). Accepted,
+  because they are rare.
+- `persistedOutputSize` is the overflow signal: the stored stdout is cut at 30 000 bytes, so its
+  length never shows the overflow.
 
-## Next steps (ordered)
-1. **Hook false positive:** parallel tool calls in one message count as separate calls. In
-   `posttool.py`, read the last assistant entry of `transcript_path` and key the streak by
-   `requestId` (standing rule). Extend `--selftest`.
-2. **Calibrate on history:** replay `classify()` over transcripts (reuse `audit.py:requests`),
-   report nudges per session and how many followed an already-labelled/parallel call; set
-   `SMALL`/`STREAK` from that.
-3. **`scripts/install.py`:** idempotent register of the PostToolUse block with this machine's
-   absolute path, `--check` read-only (model: `handoff/load_handoff.py --ensure-hook`).
-4. **PowerShell cap:** probe with 29k and 31k outputs, plus an accented variant (chars vs bytes).
-   Update SKILL.md § The cap.
-5. Later (after ~2026-09-28): `audit.py --since DATE` for before/after; A/B `score.py` with
-   expected answers, a non-tia task, 3+ runs per arm.
-6. Minor: PreToolUse warn for `cat`/wide `sed`/uncut grep; cover `Read` without `limit`;
-   `agents/openai.yaml`; prune `onecall-*.json` > 7 days; `__navi__.md` via navindex.
-7. `handoff/SKILL.md` § First call still says "8-12 pieces, 12k, 50k Bash" — point it at onecall
-   (separate repo `Codyte/handoff`).
+## Next steps (ordered) — from the field report
+1. SKILL.md rule 3, **RTK**: grep is rewritten to rg. Long lines get elided, `\|` alternation and
+   embedded quotes can return nothing with no error, and `-h` means help. Prefer
+   `grep -n -A<k> '<fixed anchor>'`; for regex over source use python/`rg` explicitly. Treat an
+   empty result from a grep with alternation as a tooling suspect before a finding. Link
+   `~/.claude/RTK.md`.
+2. SKILL.md rule 3: a source-file example of anchor+context, e.g.
+   `grep -n -A4 'return (f"onecall' hooks/posttool.py | cut -c1-240`.
+3. `posttool.follows`: (a) previous output empty or <80 chars counts as a retry, so dependent;
+   (b) a number in cmd within ±20 of a line number printed in the previous output counts as
+   dependent. Re-run `python scripts/calibrate.py --sample 8`, keep ≤0.5/100. Extend `--selftest`.
+4. SKILL.md top: 2-line checkpoint. When invoked with a question, list the pieces first, then make
+   one labelled call per layer.
+5. Optional `hooks/pretool.py`: warn on `sed -n 'N,Mp'` whose numbers came from the previous
+   output. Only if a calibrate replay shows it quiet.
+6. Old list: `audit.py --since`, an A/B `score.py` with a non-tia task (after 2026-09-28); minor
+   items (PreToolUse for cat/Read without limit, prune `onecall-*.json` older than 7 days,
+   `__navi__.md`); `handoff/SKILL.md` § First call still says "8-12 pieces, 12k, 50k Bash" and
+   should point to onecall (30 000 bytes).
 
 ## Key files
-- `hooks/posttool.py` — `classify()`, `main()`, `selftest()`
-- `scripts/audit.py` — `requests()` parses transcripts per API request (dedupes by requestId)
-- `SKILL.md` — method; § The cap; § Tools
-- `~/.claude/settings.json` — the `PostToolUse` block
+- `SKILL.md`: § The method rule 3 (marker slicing), § The cap, § Tools
+- `hooks/posttool.py`: `follows()`, `classify()`, `selftest()`
+- `scripts/calibrate.py`: `replay()`, `--sample`
 
 ## First call
-`cd /c/Users/Carlos_Ortiz/.agents/skills/onecall; echo "=== 1 ==="; git status --short; git log --oneline -3; echo "=== 2 ==="; python hooks/posttool.py --selftest 2>&1; echo "=== 3 ==="; grep -n 'def \|STREAK\|SMALL' hooks/posttool.py | head -20; echo "=== 4 ==="; grep -n 'def requests' -A 30 scripts/audit.py | head -40; echo "=== 5 ==="; f=$(ls -t ~/.claude/projects/c--Users-Carlos-Ortiz--agents-skills-tia/*.jsonl | head -1); tail -3 "$f" | cut -c1-300`
+`cd /c/Users/Carlos_Ortiz/.agents/skills/onecall; echo "=== 1 ==="; git status --short; git log --oneline -3; echo "=== 2 ==="; sed -n '/^## The method/,/^## The cap/p' SKILL.md; echo "=== 3 ==="; grep -n -A4 'def follows' hooks/posttool.py; echo "=== 4 ==="; python hooks/posttool.py --selftest 2>&1 | tail -2; echo "=== 5 ==="; head -40 ~/.claude/RTK.md | cut -c1-160`
+
+## Open / blockers
+- Not verified: is `~/.claude/skills/onecall` a junction or a copy of `~/.agents/skills/onecall`?
+  `ls -la` shows a directory. Check with `cmd //c "dir /AL %USERPROFILE%\.claude\skills"` (the
+  output did not match here) or `fsutil reparsepoint query`.
+- The exact RTK transformation that emptied the grep was not reproduced.
 
 ## Skills
 - onecall
-- navindex
 
 ## Effort
-medium for step 1 — transcript read inside a hook must stay fast and never fail loudly. Raise to
-high if PostToolUse fires before the assistant entry is flushed to the transcript.
+medium for step 1 — doc edits plus a small heuristic in `follows`. Raise to high if calibrate
+shows the ±20 rule suppressing real waste streaks.
