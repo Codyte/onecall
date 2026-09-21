@@ -1,0 +1,11 @@
+# audit.py --since 2026-09-14, run 2026-09-21 (week before the A/B; includes 13 sessions of 09-21)
+sessions=49 requests=3147
+context re-read per round-trip  p25=90,744 p50=123,258 p90=210,277 tokens
+window growth per shell call beyond its result  p25=299 p50=530 p75=951 tokens
+chars/token in tool results  median=2.08 (n=632)
+requests that re-send a tool result  p50=34 p75=58
+shell calls  labelled batches=789  single-piece=1726 (read-only lookups=606, lookup right after lookup=214)
+## Bash: 2281 inline, 4 overflowed
+inline size p50=945 p90=5,877 p99=14,115 max=24,388
+## PowerShell: 223 inline, 3 overflowed
+inline size p50=535 p90=1,896 p99=4,632 max=29,000
