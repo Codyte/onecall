@@ -8,7 +8,8 @@ Reports, per corpus:
   - window growth each shell call adds beyond its own result (fixed overhead)
   - chars/token of tool results
   - shell result sizes, overflows (<persisted-output>) and near misses per tool
-  - labelled batches (`=== N ===`) vs single-piece calls
+  - labelled batches (`=== N ===`) vs single-piece calls; of those, read-only lookups and lookups
+    right after a lookup (upper bound on missed batches: grep -> sed of the lines found is a real layer)
 """
 import glob, json, os, re, statistics as st, sys
 
@@ -21,6 +22,16 @@ SHELL = ("Bash", "PowerShell")
 LABEL = re.compile(r"=== ?[\d.]+")
 SIZE = re.compile(r"Output too large \(([\d.]+)(KB|MB|B)\)")
 UNIT = {"B": 1, "KB": 1024, "MB": 1024 ** 2}
+# read-only lookups: the calls a layer could have batched (edits, builds, commits are actions)
+LOOK = re.compile(r"^(?:cd \S+ *(?:;|&&) *)?(?:\w+=\S+ +)*(grep|rg|cat|head|tail|sed -n|ls|find|wc|"
+                  r"git (?:log|status|show|diff|grep)|get-content|select-string|get-childitem|gci|type)\b",
+                  re.I)
+
+
+def lookup(t):
+    """A single-piece shell tool_use that only reads."""
+    cmd = (t.get("input") or {}).get("command", "").strip()
+    return t.get("name") in SHELL and not LABEL.search(cmd) and bool(LOOK.match(cmd))
 
 
 def text_of(content):
@@ -71,7 +82,7 @@ def main(roots, since=""):
     ctx, ratios, stick, growth = [], [], [], []
     inline = {t: [] for t in SHELL}
     over = {t: [] for t in SHELL}
-    labelled = single = sessions = 0
+    labelled = single = looks = chained = sessions = 0
     for root in roots:
         for f in glob.glob(os.path.join(root, "*.jsonl")):
             reqs = [r for r in requests(f) if r["date"] >= since]
@@ -90,9 +101,13 @@ def main(roots, since=""):
                             labelled += 1
                         else:
                             single += 1
+                            looks += lookup(t)
                 if i + 1 >= n:
                     continue
                 nxt = reqs[i + 1]
+                # lone lookup answered by another lone lookup: the missed batch onecall targets
+                if len(r["tools"]) == 1 == len(nxt["tools"]) and lookup(r["tools"][0]) and lookup(nxt["tools"][0]):
+                    chained += 1
                 byid = {x.get("tool_use_id"): x for x in nxt["res"]}
                 for t in r["tools"]:
                     if t.get("name") not in SHELL or t.get("id") not in byid:
@@ -121,7 +136,8 @@ def main(roots, since=""):
           f"p50={fixed:,.0f} p75={q(growth,.75):,.0f} tokens")
     print(f"chars/token in tool results  median={cpt:.2f} (n={len(ratios)})")
     print(f"requests that re-send a tool result  p50={q(stick,.5)} p75={q(stick,.75)}")
-    print(f"shell calls  labelled batches={labelled}  single-piece={single}")
+    print(f"shell calls  labelled batches={labelled}  single-piece={single} "
+          f"(read-only lookups={looks}, lookup right after lookup={chained})")
     for name in SHELL:
         k, o = sorted(inline[name]), sorted(over[name])
         if not k and not o:
