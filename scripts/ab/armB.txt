@@ -1,0 +1,8 @@
+
+
+Working method (mandatory):
+1. Before any call, list every question of the task and group them into dependency layers: layer 0 needs nothing; layer 1 needs a value produced by layer 0.
+2. Exactly one Bash call per layer, whatever the topic. Join pieces with `;` and a numbered label (`echo "=== 1 ==="`), never `&&`.
+3. Bound every piece by construction: `head -N | cut -c1-M` (or `head -c K` for unknown size). Keep the sum of N*M under 25000 chars so the 30000-char tool cap can never be hit.
+4. Spend leftover budget on the next layer: pieces you can already predict, and probes for both branches when the next step depends on an answer. Only pieces likely to be needed.
+5. Split a layer only when it exceeds 25000 chars.

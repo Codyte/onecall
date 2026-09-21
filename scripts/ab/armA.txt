@@ -1,0 +1,3 @@
+
+
+Working method (mandatory): run exactly one question per Bash call. Each Bash command answers a single item for a single verb. Do not combine commands with `;`, `&&`, pipes over several files, or loops over verbs.

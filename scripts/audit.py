@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Audit shell-call efficiency from Claude Code transcripts, in tokens only.
+
+Usage: python audit.py [PROJECT_DIR ...]   (default: every folder in ~/.claude/projects)
+
+Reports, per corpus:
+  - context per request and tokens re-read per round-trip
+  - window growth each shell call adds beyond its own result (fixed overhead)
+  - chars/token of tool results
+  - shell result sizes, overflows (<persisted-output>) and near misses per tool
+  - labelled batches (`=== N ===`) vs single-piece calls
+"""
+import glob, json, os, re, statistics as st, sys
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8")
+except Exception:
+    pass
+
+SHELL = ("Bash", "PowerShell")
+LABEL = re.compile(r"=== ?[\d.]+")
+SIZE = re.compile(r"Output too large \(([\d.]+)(KB|MB|B)\)")
+UNIT = {"B": 1, "KB": 1024, "MB": 1024 ** 2}
+
+
+def text_of(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(c.get("text", "") for c in content if isinstance(c, dict))
+    return ""
+
+
+def requests(path):
+    """One row per API request in the main thread: context size, tool_uses, results that fed it."""
+    reqs, seen, pending = [], set(), []
+    for line in open(path, encoding="utf-8", errors="replace"):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("isSidechain"):
+            continue
+        m = e.get("message") or {}
+        c = m.get("content")
+        if e.get("type") == "user" and isinstance(c, list):
+            pending += [x for x in c if isinstance(x, dict) and x.get("type") == "tool_result"]
+        elif e.get("type") == "assistant" and m.get("usage"):
+            rid = e.get("requestId") or m.get("id")
+            tools = [x for x in c or [] if isinstance(x, dict) and x.get("type") == "tool_use"]
+            if rid in seen:  # streamed chunks of one request
+                reqs[-1]["tools"] += tools
+                continue
+            seen.add(rid)
+            u = m["usage"]
+            reqs.append(dict(
+                ctx=u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0)
+                + u.get("cache_creation_input_tokens", 0),
+                out=u.get("output_tokens", 0), tools=tools, res=pending,
+                date=(e.get("timestamp") or "")[:10], file=os.path.basename(path)[:8]))
+            pending = []
+    return reqs
+
+
+def q(xs, p):
+    xs = sorted(xs)
+    return xs[int(p * (len(xs) - 1))] if xs else 0
+
+
+def main(roots):
+    ctx, ratios, stick, growth = [], [], [], []
+    inline = {t: [] for t in SHELL}
+    over = {t: [] for t in SHELL}
+    labelled = single = sessions = 0
+    for root in roots:
+        for f in glob.glob(os.path.join(root, "*.jsonl")):
+            reqs = requests(f)
+            if len(reqs) < 5:
+                continue
+            sessions += 1
+            n = len(reqs)
+            for i, r in enumerate(reqs):
+                ctx.append(r["ctx"])
+                if r["res"]:
+                    stick.append(n - i - 1)
+                for t in r["tools"]:
+                    cmd = (t.get("input") or {}).get("command", "")
+                    if t.get("name") in SHELL:
+                        if LABEL.search(cmd):
+                            labelled += 1
+                        else:
+                            single += 1
+                if i + 1 >= n:
+                    continue
+                nxt = reqs[i + 1]
+                byid = {x.get("tool_use_id"): x for x in nxt["res"]}
+                for t in r["tools"]:
+                    if t.get("name") not in SHELL or t.get("id") not in byid:
+                        continue
+                    body = text_of(byid[t["id"]].get("content"))
+                    cmd = (t.get("input") or {}).get("command", "").replace("\n", " ")[:140]
+                    m = SIZE.search(body) if "<persisted-output>" in body[:40] else None
+                    row = (r["date"], r["file"], cmd)
+                    if m:
+                        over[t["name"]].append((float(m.group(1)) * UNIT[m.group(2)],) + row)
+                    else:
+                        inline[t["name"]].append((len(body),) + row)
+                if len(r["tools"]) == 1 and r["tools"][0].get("name") in SHELL and len(nxt["res"]) == 1:
+                    chars = len(text_of(nxt["res"][0].get("content")))
+                    delta = nxt["ctx"] - r["ctx"]
+                    if chars > 2000 and delta - r["out"] > 0:
+                        ratios.append(chars / (delta - r["out"]))
+                    if 0 < delta < 60000:
+                        growth.append(delta - chars / 2.15)
+
+    cpt = st.median(ratios) if ratios else 2.15
+    fixed = st.median(growth) if growth else 0
+    print(f"sessions={sessions} requests={len(ctx)}")
+    print(f"context re-read per round-trip  p25={q(ctx,.25):,} p50={q(ctx,.5):,} p90={q(ctx,.9):,} tokens")
+    print(f"window growth per shell call beyond its result  p25={q(growth,.25):,.0f} "
+          f"p50={fixed:,.0f} p75={q(growth,.75):,.0f} tokens")
+    print(f"chars/token in tool results  median={cpt:.2f} (n={len(ratios)})")
+    print(f"requests that re-send a tool result  p50={q(stick,.5)} p75={q(stick,.75)}")
+    print(f"shell calls  labelled batches={labelled}  single-piece={single}")
+    for name in SHELL:
+        k, o = sorted(inline[name]), sorted(over[name])
+        if not k and not o:
+            continue
+        sizes = [r[0] for r in k]
+        print(f"\n## {name}: {len(k)} inline, {len(o)} overflowed")
+        print(f"inline size p50={q(sizes,.5):,} p90={q(sizes,.9):,} p99={q(sizes,.99):,} max={max(sizes or [0]):,}")
+        if o:
+            print(f"largest inline {k[-1][0]:,} B / smallest overflow {o[0][0]:,.0f} B -> cap sits between")
+        for lo in (12000, 20000, 25000):
+            print(f"  inline >= {lo:,}: {sum(s >= lo for s in sizes)}")
+        for r in o:
+            print(f"  OVER {r[0]:>11,.0f}  {r[1]} {r[2]}  {r[3]}")
+        for r in [r for r in k if r[0] >= 20000]:
+            print(f"  NEAR {r[0]:>11,}  {r[1]} {r[2]}  {r[3]}")
+
+    life = q(stick, .5)
+    item = 1000 / cpt
+    print(f"\nsimulation: 100 needed items of 1k chars, start window {q(ctx,.5):,}, {fixed:,.0f} tok fixed/call")
+    for calls in (100, 20, 5):
+        w, reread = q(ctx, .5), 0
+        for _ in range(calls):
+            reread += w
+            w += fixed + (100 // calls) * item
+        print(f"  {calls:>3} calls: tokens re-read {reread:>11,.0f}, window +{w - q(ctx,.5):>7,.0f}")
+    print(f"a 1k-char speculative piece re-sent {life}x = {item * life:,.0f} tokens re-read")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:] or glob.glob(os.path.expanduser("~/.claude/projects/*")))

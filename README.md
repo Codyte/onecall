@@ -1,0 +1,39 @@
+# onecall
+
+Plan shell discovery as dependency layers and run **one bounded call per layer**, instead of one
+command per question. Ships as a [Claude Code](https://claude.com/claude-code) skill
+(`SKILL.md`) with a live PostToolUse meter, a transcript audit, and a reproducible A/B test.
+
+## Why
+
+Every tool call re-sends the whole context window. On the same read-only task:
+
+| Method | Turns | Tokens processed | Time |
+|---|---|---|---|
+| one question per call | 27–28 | 705k–759k | 83–92 s |
+| one call per layer | 3 | 72k–73k | 38–45 s |
+
+Measured across 161 real sessions: ~434 tokens of fixed window growth per shell call beyond its
+result, and a ~30 000-char tool cap past which the whole result becomes a 2 KB preview. The
+method and the numbers are in [SKILL.md](SKILL.md).
+
+## Layout
+
+- `SKILL.md` — the method, the cap, the anti-patterns.
+- `hooks/posttool.py` — PostToolUse meter, silent unless a call overflowed, came within 5k of
+  the cap, or was the third small single-piece call in a row. `--selftest`, `--summary <sid>`.
+- `scripts/audit.py` — the measurements above, from your own transcripts.
+- `scripts/ab/` — `run.sh <repo>` runs `task.txt` headless under both methods; `report.py`
+  compares them.
+
+## Install (Claude Code)
+
+Clone under `~/.agents/skills/onecall` (or `~/.claude/skills/onecall`) and add to
+`~/.claude/settings.json`:
+
+```json
+"PostToolUse": [{ "matcher": "Bash|PowerShell",
+  "hooks": [{ "type": "command", "command": "python \"~/.agents/skills/onecall/hooks/posttool.py\"" }] }]
+```
+
+Use an absolute path in `command` on Windows.

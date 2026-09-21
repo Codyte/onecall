@@ -1,0 +1,9 @@
+Read-only research task in this repository. Never run `tia`, `pwsh`, `scripts/*.ps1`, git write commands, or edit any file. Use only the Bash tool for reading.
+
+For each of the verbs `list-tags`, `export-block`, `import-ladder`, `compile`, answer:
+1. file:line of its `case "<verb>":` in src/Tia.Cli/Dispatch.cs
+2. the first method from src/Tia.Core that its case body calls, and the file:line where that method is defined
+3. the verb's help line text from src/Tia.Cli/Help.cs (the line documenting its signature)
+4. how many lines of docs/LIMITES.md mention the verb name
+
+Final answer: one markdown table with columns verb | case | method | method definition | help line | LIMITES lines. Nothing else.
