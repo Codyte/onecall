@@ -2,8 +2,8 @@
 """PostToolUse hook for Bash|PowerShell: a live meter that speaks only on anomalies.
 
 Silent on a normal call (it costs nothing then). It adds one line of context when:
-  - the result overflowed the tool cap (~30 000 chars): the model saw a ~2 KB preview only;
-  - the result passed 25 000 chars: one more piece would have lost the whole batch;
+  - the result overflowed the tool cap (30 000 UTF-8 bytes): the model saw a ~2 KB preview only;
+  - the result passed 25 000 bytes: one more piece would have lost the whole batch;
   - STREAK single-piece calls in a row came back small: they were one layer, not many.
     Parallel calls in one assistant message (same requestId) are one round-trip, so they
     count as a batch, not as a streak. Their tool_use entries reach the transcript one by one
@@ -70,12 +70,14 @@ def siblings(transcript, tool_use_id, tail=262144):
     return rid, len(by_rid.get(rid, ())) or 1
 
 
-def classify(state, cmd, out, batch=1, rid=None, prompt=None):
+def classify(state, cmd, out, batch=1, rid=None, prompt=None, size=None):
     """Update state in place; return a message or None.
 
     batch = shell calls seen in request rid; prompt = id of the user turn (a new one resets the
-    streak, as does a call that follows from the previous result)."""
-    size = len(out)
+    streak, as does a call that follows from the previous result). size = full result in UTF-8
+    bytes when known (the cap counts bytes: 15.5k accented chars overflow like 31k ASCII)."""
+    # U+FFFD stands for one undecodable raw byte (e.g. cp1252 output), not its 3-byte UTF-8 form
+    size = size or len(out.encode("utf-8", "replace")) - 2 * out.count("�")
     sibling = rid is not None and rid == state.get("rid")
     state["rid"] = rid
     if not sibling:
@@ -89,12 +91,12 @@ def classify(state, cmd, out, batch=1, rid=None, prompt=None):
     if size > CAP:
         state["overflows"] = state.get("overflows", 0) + 1
         state["streak"] = 0
-        return (f"onecall: this result overflowed ({size:,} chars > ~{CAP:,}); you only saw a ~2 KB preview. "
+        return (f"onecall: this result overflowed ({size:,} bytes > ~{CAP:,}); you only saw a ~2 KB preview. "
                 "Re-run as bounded pieces (head -N | cut -c1-M, sum of N*M under 25k) instead of reading the saved file whole.")
     if size > NEAR:
         state["near"] = state.get("near", 0) + 1
         state["streak"] = 0
-        return (f"onecall: {size:,} chars, close to the ~{CAP:,} cap where the whole result is lost. "
+        return (f"onecall: {size:,} bytes, close to the ~{CAP:,}-byte cap where the whole result is lost. "
                 "Bound each piece by construction next time.")
     if sibling:
         if state.pop("counted", False):
@@ -136,8 +138,10 @@ def main():
         rid, batch = siblings(ev.get("transcript_path"), ev.get("tool_use_id"))
     except Exception:
         rid, batch = None, 1
-    msg = classify(state, (ev.get("tool_input") or {}).get("command", ""), result_text(ev.get("tool_response")),
-                   batch, rid, ev.get("prompt_id"))
+    resp = ev.get("tool_response")
+    persisted = resp.get("persistedOutputSize") if isinstance(resp, dict) else None  # set only on overflow
+    msg = classify(state, (ev.get("tool_input") or {}).get("command", ""), result_text(resp),
+                   batch, rid, ev.get("prompt_id"), persisted)
     with open(state_path(sid), "w", encoding="utf-8") as f:
         json.dump(state, f)
     if msg:
@@ -156,6 +160,9 @@ def selftest():
     assert classify(s, "grep -c x y", o(15000)) is None
     assert s["calls"] == 7 and s["overflows"] == 1 and s["near"] == 1
     assert result_text({"stdout": "abc", "stderr": "de", "interrupted": False}) == "abcde"
+    b = {}  # the cap counts UTF-8 bytes; persistedOutputSize wins; U+FFFD was one raw byte
+    assert "close to" in classify(b, "x", "é" * 13000) and "overflowed" in classify(b, "y", o(9), size=31002)
+    assert classify(b, "z", "�" * 15500) is None
     # what counts as one piece, an action, a dependent call
     assert pieces("cd x; git log -1; ls") == 2 and pieces("cd x; grep y z | head") == 1
     assert pieces("python - <<'EOF'\na; b\nEOF") == 1

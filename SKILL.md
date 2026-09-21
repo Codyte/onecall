@@ -55,9 +55,11 @@ three calls. Splitting only adds round-trips.
 
 ## The cap
 
-Both shell tools persist any result over **~30 000 chars** to a file and return a ~2 KB
-preview (`<persisted-output> Output too large`). The whole batch is lost from view, not just the
-tail. Measured Bash cap: largest inline result 28 095, smallest overflow 30 618.
+Both shell tools persist any result over **30 000 bytes (UTF-8, not chars)** to a file and
+return a ~2 KB preview (`<persisted-output> Output too large`). The whole batch is lost from view,
+not just the tail. Measured on both Bash and PowerShell: 29 000 ASCII chars inline, 31 000 ASCII
+overflow, and 15 500 accented chars (31 000 bytes) overflow too. `cut -c` counts chars, so
+text full of accents spends the budget about twice as fast: halve N×M for it.
 
 Every one of the 15 real Bash overflows was a single unbounded piece, never too many pieces:
 
