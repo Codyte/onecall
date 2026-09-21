@@ -30,12 +30,11 @@ method and the numbers are in [SKILL.md](SKILL.md).
 
 ## Install (Claude Code)
 
-Clone under `~/.agents/skills/onecall` (or `~/.claude/skills/onecall`) and add to
-`~/.claude/settings.json`:
+Clone under `~/.agents/skills/onecall` (or `~/.claude/skills/onecall`), then register the hook:
 
-```json
-"PostToolUse": [{ "matcher": "Bash|PowerShell",
-  "hooks": [{ "type": "command", "command": "python \"~/.agents/skills/onecall/hooks/posttool.py\"" }] }]
+```
+python scripts/install.py          # adds or repairs the PostToolUse block, idempotent
+python scripts/install.py --check  # read-only; exit 1 when missing or stale
 ```
 
-Use an absolute path in `command` on Windows.
+It writes this checkout's absolute path, so rerun it after moving the folder or on a new machine.
