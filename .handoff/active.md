@@ -1,4 +1,4 @@
-# Handoff · onecall · 2026-09-21 (4)
+# Handoff · onecall · 2026-09-21 (5)
 
 ## Goal
 The field report from the tia-cli session (2026-09-21) has been verified and closed. The dated A/B
@@ -15,11 +15,15 @@ and optional housekeeping remain.
     24 nudges = **0.2/100** (limit 0.5). calibrate was re-run after `follows()` changed (62 -> 24 in `31a84ab`).
   - The step-4 checkpoint already exists at SKILL.md L14-15 (top of the file, before § Why), so it was
     not duplicated under § The method.
+- HEAD: `e76e677`, pushed.
 - Done this session:
   - `audit.py --since YYYY-MM-DD` filters requests by timestamp date. The audit line in SKILL.md
     § Tools shows the new flag.
   - `handoff/SKILL.md` § First call no longer says "8-12 pieces, 12k, 50k Bash". It now points
-    to onecall § The cap (~30 000 bytes, both shells).
+    to onecall § The cap (~30 000 bytes, both shells). Pushed as handoff `28891c8`.
+  - Memory `rtk-grep-elide-long-lines` (+ MEMORY.md index line) records the 2026-09-21 probe:
+    `"` in the pattern returns nothing, `\|` works, only `/usr/bin/grep` bypasses RTK.
+  - standing.md: the replay bar (<= 0.5/100) and the pretool rejection are now level 0.
 
 ## Decisions (and why)
 - **Rejected: PreToolUse `pretool.py`** (it would fire on grep with `"` in the pattern, or `grep -h`).
@@ -34,8 +38,7 @@ and optional housekeeping remain.
 ## Next steps (ordered)
 1. After 2026-09-28: A/B `scripts/ab/run.sh` with a non-tia task. Use `audit.py --since 2026-09-21`
    to compare the week before and the week after.
-2. Memory `rtk-grep-elide-long-lines`: add the quote trap and the `/usr/bin/grep` bypass.
-3. Optional: prune `onecall-*.json` state older than 7 days; generate `__navi__.md`; add PreToolUse
+2. Optional: prune `onecall-*.json` state older than 7 days; generate `__navi__.md`; add PreToolUse
    for cat/Read without a limit (replay it first against the same 0.5/100 bar).
 
 ## Key files
@@ -47,3 +50,10 @@ and optional housekeeping remain.
 
 ## Open / blockers
 - None.
+
+## Skills
+- onecall
+
+## Effort
+low for step 1 — run a documented A/B and compare numbers. It is dated: nothing to do before
+2026-09-28. Raise to medium if the A/B shows the method losing on the non-tia task.
