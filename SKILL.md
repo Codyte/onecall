@@ -91,7 +91,7 @@ Near misses (≥20k) were the same shapes: `cat` of whole CLAUDE.md/SKILL.md/sou
 - **Calibrate** `python scripts/calibrate.py [--sample N]`: replays the hook over past
   transcripts for a grid of `SMALL`/`STREAK` and prints nudges per session; `--sample` shows
   nudged streaks to judge by eye.
-- **Audit** `python scripts/audit.py [~/.claude/projects/<dir>]`: context per round-trip, fixed
+- **Audit** `python scripts/audit.py [--since YYYY-MM-DD] [~/.claude/projects/<dir>]`: context per round-trip, fixed
   overhead per call, chars/token, overflows and near misses per tool, labelled vs single-piece.
 - **A/B** `bash scripts/ab/run.sh <repo>`: runs `task.txt` headless under both methods and
   `python scripts/ab/report.py` compares turns and tokens. Swap `task.txt` to test another task.

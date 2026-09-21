@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Audit shell-call efficiency from Claude Code transcripts, in tokens only.
 
-Usage: python audit.py [PROJECT_DIR ...]   (default: every folder in ~/.claude/projects)
+Usage: python audit.py [--since YYYY-MM-DD] [PROJECT_DIR ...]   (default: every folder in ~/.claude/projects)
 
 Reports, per corpus:
   - context per request and tokens re-read per round-trip
@@ -67,14 +67,14 @@ def q(xs, p):
     return xs[int(p * (len(xs) - 1))] if xs else 0
 
 
-def main(roots):
+def main(roots, since=""):
     ctx, ratios, stick, growth = [], [], [], []
     inline = {t: [] for t in SHELL}
     over = {t: [] for t in SHELL}
     labelled = single = sessions = 0
     for root in roots:
         for f in glob.glob(os.path.join(root, "*.jsonl")):
-            reqs = requests(f)
+            reqs = [r for r in requests(f) if r["date"] >= since]
             if len(reqs) < 5:
                 continue
             sessions += 1
@@ -151,4 +151,7 @@ def main(roots):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:] or glob.glob(os.path.expanduser("~/.claude/projects/*")))
+    a = sys.argv[1:]
+    since = a[a.index("--since") + 1] if "--since" in a else ""
+    roots = [x for x in a if not x.startswith("--") and x != since]
+    main(roots or glob.glob(os.path.expanduser("~/.claude/projects/*")), since)
