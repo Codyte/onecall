@@ -21,7 +21,9 @@ method and the numbers are in [SKILL.md](SKILL.md).
 
 - `SKILL.md` — the method, the cap, the anti-patterns.
 - `hooks/posttool.py` — PostToolUse meter, silent unless a call overflowed, came within 5k of
-  the cap, or was the third small single-piece call in a row. `--selftest`, `--summary <sid>`.
+  the cap, or was the third small independent single-piece call in a row. `--selftest`,
+  `--summary <sid>`.
+- `scripts/calibrate.py` — replays the hook over your transcripts to set its thresholds.
 - `scripts/audit.py` — the measurements above, from your own transcripts.
 - `scripts/ab/` — `run.sh <repo>` runs `task.txt` headless under both methods; `report.py`
   compares them.

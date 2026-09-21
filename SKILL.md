@@ -71,8 +71,14 @@ Near misses (≥20k) were the same shapes: `cat` of whole CLAUDE.md/SKILL.md/sou
 ## Tools
 
 - **Hook** `hooks/posttool.py` (PostToolUse, `Bash|PowerShell`): silent on normal calls. Speaks
-  one line on overflow, on a result over 25k, or after 3 small single-piece calls in a row.
+  one line on overflow, on a result over 25k, or after 3 small single-piece calls in a row
+  that did not depend on each other (no retry, no token reused from the previous output, no
+  action like a commit or build, same user turn, not parallel siblings). Replayed over 11k past
+  calls that fires 0.5 times per 100 calls, median 0 per session.
   `python hooks/posttool.py --summary <session_id>` prints the session counters.
+- **Calibrate** `python scripts/calibrate.py [--sample N]`: replays the hook over past
+  transcripts for a grid of `SMALL`/`STREAK` and prints nudges per session; `--sample` shows
+  nudged streaks to judge by eye.
 - **Audit** `python scripts/audit.py [~/.claude/projects/<dir>]`: context per round-trip, fixed
   overhead per call, chars/token, overflows and near misses per tool, labelled vs single-piece.
 - **A/B** `bash scripts/ab/run.sh <repo>`: runs `task.txt` headless under both methods and

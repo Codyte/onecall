@@ -15,16 +15,36 @@ Per-session counters live in the temp dir; `--summary SESSION_ID` prints them.
 """
 import json, os, re, sys, tempfile
 
-CAP, NEAR, SMALL, STREAK = 30000, 25000, 2000, 3
+CAP, NEAR, SMALL, STREAK = 30000, 25000, 2000, 3  # calibrated by scripts/calibrate.py
 LABEL = re.compile(r"=== ?[\d.]+")
+TOKEN = re.compile(r"[\w./-]{6,}|\b\d{2,}\b")  # paths, identifiers, line numbers
+ACTION = re.compile(r"\b(git (commit|push|add|checkout|reset|stash)|sed -i|rebuild|build|install|Set-Content"
+                    r"|Out-File|Remove-Item|rm |mv |cp |taskkill|Stop-Process|\.write\(|open\([^)]*['\"][wa]['\"])")
 
 
-def result_size(resp):
+def result_text(resp):
     if isinstance(resp, str):
-        return len(resp)
+        return resp
     if isinstance(resp, dict):
-        return sum(len(v) for k, v in resp.items() if k in ("stdout", "stderr", "output") and isinstance(v, str))
-    return 0
+        return "".join(v for k, v in resp.items() if k in ("stdout", "stderr", "output") and isinstance(v, str))
+    return ""
+
+
+def pieces(cmd):
+    """Top-level commands, not counting cd/echo/assignments; a heredoc body is one program."""
+    cmd = re.split(r"<<-?\s*['\"]?\w+", cmd)[0]
+    return sum(1 for s in re.split(r";|&&|\|\||\n", cmd)
+               if s.strip() and not re.match(r"(cd|echo|set|export|\w+=)\b", s.strip()))
+
+
+def program(cmd):
+    return re.sub(r"^cd [^;&]+[;&]+\s*", "", cmd).split()[:2]
+
+
+def follows(prev_cmd, prev_out, cmd):
+    """cmd depends on the previous call: a retry of it, or reuses a token its output produced."""
+    return program(prev_cmd) == program(cmd) or any(
+        t in prev_out and t not in prev_cmd for t in TOKEN.findall(cmd))
 
 
 def siblings(transcript, tool_use_id, tail=262144):
@@ -50,10 +70,20 @@ def siblings(transcript, tool_use_id, tail=262144):
     return rid, len(by_rid.get(rid, ())) or 1
 
 
-def classify(state, cmd, size, batch=1, rid=None):
-    """Update state in place; return a message or None. batch = shell calls seen in request rid."""
+def classify(state, cmd, out, batch=1, rid=None, prompt=None):
+    """Update state in place; return a message or None.
+
+    batch = shell calls seen in request rid; prompt = id of the user turn (a new one resets the
+    streak, as does a call that follows from the previous result)."""
+    size = len(out)
     sibling = rid is not None and rid == state.get("rid")
     state["rid"] = rid
+    if not sibling:
+        chained = state.get("prompt") != prompt or (
+            "prev_cmd" in state and follows(state["prev_cmd"], state["prev_out"], cmd))
+        state["prompt"], state["prev_cmd"], state["prev_out"] = prompt, cmd, out[:NEAR]
+        if chained:
+            state["streak"] = 0
     state["calls"] = state.get("calls", 0) + 1
     state["chars"] = state.get("chars", 0) + size
     if size > CAP:
@@ -71,7 +101,7 @@ def classify(state, cmd, size, batch=1, rid=None):
             state["streak"] = max(0, state.get("streak", 0) - 1)
         return None
     state["counted"] = False
-    if size < SMALL and batch == 1 and not LABEL.search(cmd):
+    if size < SMALL and batch == 1 and pieces(cmd) <= 1 and not LABEL.search(cmd) and not ACTION.search(cmd):
         state["streak"] = state.get("streak", 0) + 1
         state["counted"] = True
         if state["streak"] >= STREAK:
@@ -106,7 +136,8 @@ def main():
         rid, batch = siblings(ev.get("transcript_path"), ev.get("tool_use_id"))
     except Exception:
         rid, batch = None, 1
-    msg = classify(state, (ev.get("tool_input") or {}).get("command", ""), result_size(ev.get("tool_response")), batch, rid)
+    msg = classify(state, (ev.get("tool_input") or {}).get("command", ""), result_text(ev.get("tool_response")),
+                   batch, rid, ev.get("prompt_id"))
     with open(state_path(sid), "w", encoding="utf-8") as f:
         json.dump(state, f)
     if msg:
@@ -114,26 +145,39 @@ def main():
 
 
 def selftest():
+    o = lambda n: "x" * n
     s = {}
-    assert classify(s, "echo '=== 1 ==='; ls", 500) is None
-    assert classify(s, "ls", 100) is None and classify(s, "pwd", 100) is None
-    assert "single-piece" in classify(s, "git status", 100)
+    assert classify(s, "echo '=== 1 ==='; ls", o(500)) is None
+    assert classify(s, "ls", o(100)) is None and classify(s, "pwd", o(100)) is None
+    assert "single-piece" in classify(s, "git status", o(100))
     assert s["streak"] == 0 and s["nudges"] == 1
-    assert "overflowed" in classify(s, "cat big", 45000)
-    assert "close to" in classify(s, "sed -n 1,900p x", 26000)
-    assert classify(s, "grep -c x y", 15000) is None
+    assert "overflowed" in classify(s, "cat big", o(45000))
+    assert "close to" in classify(s, "sed -n 1,900p x", o(26000))
+    assert classify(s, "grep -c x y", o(15000)) is None
     assert s["calls"] == 7 and s["overflows"] == 1 and s["near"] == 1
-    assert result_size({"stdout": "abc", "stderr": "de", "interrupted": False}) == 5
+    assert result_text({"stdout": "abc", "stderr": "de", "interrupted": False}) == "abcde"
+    # what counts as one piece, an action, a dependent call
+    assert pieces("cd x; git log -1; ls") == 2 and pieces("cd x; grep y z | head") == 1
+    assert pieces("python - <<'EOF'\na; b\nEOF") == 1
+    assert ACTION.search("git commit -m x") and not ACTION.search("git log -3")
+    assert follows("grep -n foo a.py", "a.py:244: foo", "sed -n '244,250p' a.py")  # line number from output
+    assert follows("pwsh t.ps1 open", "err", "pwsh t.ps1 open --retry")  # retry
+    assert not follows("ls", "abc", "pwd")
+    u = {}  # a new user turn and a dependent call both reset the streak
+    classify(u, "ls", o(1), prompt="p1"); classify(u, "pwd", o(1), prompt="p1"); assert u["streak"] == 2
+    classify(u, "whoami", o(1), prompt="p2"); assert u["streak"] == 1
+    classify(u, "grep -n foo a.py", "a.py:244: foo", prompt="p2"); assert u["streak"] == 2
+    assert classify(u, "sed -n '244,250p' a.py", o(9), prompt="p2") is None and u["streak"] == 1
     p = {}  # parallel calls in one request never build a streak
-    assert all(classify(p, "ls", 100, batch=3) is None for _ in range(5)) and p["streak"] == 0
+    assert all(classify(p, f"ls {i}", o(100), batch=3) is None for i in range(5)) and p["streak"] == 0
     r = {}  # siblings flushed late: the first sees batch=1, the later ones undo its step
-    assert classify(r, "ls", 100, 1, "q1") is None and classify(r, "pwd", 100, 1, "q2") is None and r["streak"] == 2
-    assert classify(r, "a", 100, 1, "q3") is not None  # 3rd distinct request: nudge
+    assert classify(r, "ls", o(1), 1, "q1") is None and classify(r, "pwd", o(1), 1, "q2") is None
+    assert classify(r, "id", o(1), 1, "q3") is not None  # 3rd distinct request: nudge
     r = {"streak": 1}
-    classify(r, "i", 100, 1, "p"); assert r["streak"] == 2
-    assert classify(r, "j", 100, 1, "p") is None and r["streak"] == 1
-    assert classify(r, "k", 100, 3, "p") is None and r["streak"] == 1
-    assert classify(r, "z", 100, 1, None) is None and r["streak"] == 2  # unknown rid never merges
+    classify(r, "i", o(1), 1, "p"); assert r["streak"] == 2
+    assert classify(r, "j", o(1), 1, "p") is None and r["streak"] == 1
+    assert classify(r, "k", o(1), 3, "p") is None and r["streak"] == 1
+    assert classify(r, "z", o(1), 1, None) is None and r["streak"] == 2  # unknown rid never merges
     import tempfile as tf
     rows = [{"requestId": "r1", "message": {"content": [{"type": "tool_use", "id": i, "name": "Bash"}]}}
             for i in ("a", "b")] + [{"requestId": "r2", "message": {"content": [{"type": "tool_use", "id": "c", "name": "Bash"}]}}]
