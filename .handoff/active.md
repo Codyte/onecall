@@ -1,52 +1,61 @@
-# Handoff · onecall · 2026-09-21 (5)
+# Handoff · onecall · 2026-09-21 (6)
 
 ## Goal
-The field report from the tia-cli session (2026-09-21) has been verified and closed. The dated A/B
-and optional housekeeping remain.
+Cut the context each turn re-reads. The data shows that window size, not batching, is the main cost.
+The user has disabled the unused claude.ai plugins, and the effect is not measured yet.
 
 ## State
-- Verified by execution:
-  - Acceptance: `calibrate.replay` over tia session `257e5daa…jsonl` (14 shell calls) gives
-    **0 nudges**. It suppresses the chain grep(empty, 63 B) -> python heredoc -> `sed -n '90,116p'`.
-  - `posttool.py --selftest` passes. It already covers retry-after-empty
-    (`follows("grep -nE 'a|b' p.py", "", "python - <<'EOF'")`) and the ±20 rule
-    (`90,116p` after `94/99/112`).
-  - `calibrate.py --sample 8`: 174 sessions and 11 414 calls. SMALL=2000 STREAK=3 gives
-    24 nudges = **0.2/100** (limit 0.5). calibrate was re-run after `follows()` changed (62 -> 24 in `31a84ab`).
-  - The step-4 checkpoint already exists at SKILL.md L14-15 (top of the file, before § Why), so it was
-    not duplicated under § The method.
-- HEAD: `e76e677`, pushed.
+- HEAD: 59e8986 (onecall). Handoff skill: 2be9cb7.
+- Live state: the user disabled on claude.ai the synced plugins (apollo, common-room,
+  cowork-plugin-management, data, engineering, pdf-viewer), the duplicate `anthropic-skills:*` copies
+  and the Gmail/Drive connectors. The session that wrote this handoff was still running with them
+  loaded: `~/.claude/plugins/synced/` still held them.
+- Baseline before the change (first-request ctx, 2026-09-21): onecall ~55k (54 759 / 54 992),
+  tia ~62k (61 598 to 64 261).
 - Done this session:
-  - `audit.py --since YYYY-MM-DD` filters requests by timestamp date. The audit line in SKILL.md
-    § Tools shows the new flag.
-  - `handoff/SKILL.md` § First call no longer says "8-12 pieces, 12k, 50k Bash". It now points
-    to onecall § The cap (~30 000 bytes, both shells). Pushed as handoff `28891c8`.
-  - Memory `rtk-grep-elide-long-lines` (+ MEMORY.md index line) records the 2026-09-21 probe:
-    `"` in the pattern returns nothing, `\|` works, only `/usr/bin/grep` bypasses RTK.
-  - standing.md: the replay bar (<= 0.5/100) and the pretool rejection are now level 0.
+  - Verified handoff 5 by execution: posttool selftest ok; calibrate 24 nudges = 0.2/100
+    (175 sessions / 11 450 calls); audit --since works.
+  - tia transcript study (168 sessions): first-request ctx p50 57k, peak ctx p50 186k / p90 227k,
+    134/168 sessions over 150k, zero compacts, 80 requests/session. Bash results avg 1.7k,
+    so output size is not the problem.
+  - handoff `check_context` now emits a `systemMessage` (user-only) instead of injecting text into
+    the model context. The old nudge fired 628 times in tia without changing the peak.
+    Tested on the largest tia transcript; its selftest passes. Commit 2be9cb7 in the handoff repo.
+  - `audit.py`: single-piece shell calls are now split into read-only lookups and
+    lookup-right-after-lookup (commit 7b5b66b). In tia that count per 100 shell calls fell from 22.4
+    (week of 08-24) to 13.5, 10.9, then 9.3 (09-14+). That is an upper bound: grep followed by
+    sed of the lines it found is a real dependency.
 
 ## Decisions (and why)
-- **Rejected: PreToolUse `pretool.py`** (it would fire on grep with `"` in the pattern, or `grep -h`).
-  A replay over 11 430 calls fires 365 times (**3.2/100**, 16x the posttool rate), and only 34 of
-  those calls had an empty result. Most hits are piped greps or `-o` greps that returned output. It
-  is too noisy. SKILL rule 3's recipe and the `follows()` retry rule cover the case.
-- No new restatements in CLAUDE.md/AGENTS.md: two in-context ones did not prevent the violations.
-  Hooks and recipes are the levers.
-- Correction recorded: `command grep` does not bypass RTK; `/usr/bin/grep` does. The empty grep came
-  from the `"` in the pattern.
+- No new nudge for chained lookups: 9.3/100 is an upper bound and the remaining gain is small
+  next to the window size.
+- The plugins cannot be disabled locally. They sync from claude.ai, and deleting
+  `plugins/synced/` would be undone.
+- The memory note `rtk-grep-elide-long-lines` stays in the tia project memory. SKILL rule 3
+  already carries the fact; no copy.
+- `onecall-*.json` state pruning was dropped: no such files exist in `~/.claude`.
 
 ## Next steps (ordered)
-1. After 2026-09-28: A/B `scripts/ab/run.sh` with a non-tia task. Use `audit.py --since 2026-09-21`
-   to compare the week before and the week after.
-2. Optional: prune `onecall-*.json` state older than 7 days; generate `__navi__.md`; add PreToolUse
-   for cat/Read without a limit (replay it first against the same 0.5/100 bar).
+1. In a fresh session, measure the baseline: compare the first-request ctx of the newest
+   transcript with ~55k (onecall) / ~62k (tia). Check that `~/.claude/plugins/synced/` emptied.
+   If it refilled, the claude.ai sync is still active for those plugins; tell the user.
+2. After 2026-09-28: run `audit.py --since 2026-09-21` on tia and check whether peak ctx fell
+   from p50 186k now that the checkpoint reaches the user. Also run the A/B `scripts/ab/run.sh`
+   with a non-tia task.
 
 ## Key files
-- `hooks/posttool.py` `follows()`, `selftest()`; `scripts/calibrate.py` `calls()`/`replay()`
-- `scripts/audit.py` `main(roots, since)`
+- `scripts/audit.py` `lookup()`, `LOOK`, `main()`
+- `../handoff/load_handoff.py` `check_context()` (L435)
 
 ## First call
-`cd /c/Users/Carlos_Ortiz/.agents/skills/onecall; echo "=== 1 ==="; git status --short; git log --oneline -3; echo "=== 2 ==="; python hooks/posttool.py --selftest 2>&1 | tail -1; echo "=== 3 ==="; ls scripts/ab | head`
+`echo "=== 1 ==="; ls ~/.claude/plugins/synced/*/ 2>/dev/null | head; echo "=== 2 ==="; python - <<'EOF'
+import json, glob, os
+for f in sorted(glob.glob(os.path.expanduser("~/.claude/projects/*/*.jsonl")), key=os.path.getmtime)[-4:]:
+    for line in open(f, encoding="utf-8", errors="replace"):
+        if '"usage"' not in line: continue
+        d = json.loads(line); u = d["message"]["usage"]
+        print(d.get("timestamp","")[:16], os.path.basename(os.path.dirname(f))[-24:], u.get("input_tokens",0)+u.get("cache_read_input_tokens",0)+u.get("cache_creation_input_tokens",0)); break
+EOF`
 
 ## Open / blockers
 - None.
@@ -55,5 +64,5 @@ and optional housekeeping remain.
 - onecall
 
 ## Effort
-low for step 1 — run a documented A/B and compare numbers. It is dated: nothing to do before
-2026-09-28. Raise to medium if the A/B shows the method losing on the non-tia task.
+low for step 1: one measurement and one comparison. Raise to medium if the baseline did not drop
+while `synced/` is empty; the cause would then be elsewhere in the harness.
