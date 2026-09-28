@@ -45,12 +45,13 @@ def text_of(content):
 def requests(path):
     """One row per API request in the main thread: context size, tool_uses, results that fed it."""
     reqs, seen, pending = [], set(), []
+    side = os.sep + "subagents" + os.sep in os.path.normpath(path)   # a worker: all sidechain
     for line in open(path, encoding="utf-8", errors="replace"):
         try:
             e = json.loads(line)
         except ValueError:
             continue
-        if e.get("isSidechain"):
+        if e.get("isSidechain") and not side:
             continue
         m = e.get("message") or {}
         c = m.get("content")
@@ -78,18 +79,21 @@ def q(xs, p):
     return xs[int(p * (len(xs) - 1))] if xs else 0
 
 
-def main(roots, since=""):
+def main(roots, since="", per_agent=False):
     ctx, ratios, stick, growth = [], [], [], []
     inline = {t: [] for t in SHELL}
     over = {t: [] for t in SHELL}
     labelled = single = looks = chained = sessions = 0
+    rows = []   # per transcript: master sessions and their subagents (orchestrate workers)
     for root in roots:
-        for f in glob.glob(os.path.join(root, "*.jsonl")):
+        for f in sorted(glob.glob(os.path.join(root, "*.jsonl"))
+                        + glob.glob(os.path.join(root, "*", "subagents", "*.jsonl"))):
             reqs = [r for r in requests(f) if r["date"] >= since]
             if len(reqs) < 5:
                 continue
             sessions += 1
             n = len(reqs)
+            before = (labelled, single, looks, chained)
             for i, r in enumerate(reqs):
                 ctx.append(r["ctx"])
                 if r["res"]:
@@ -127,6 +131,8 @@ def main(roots, since=""):
                         ratios.append(chars / (delta - r["out"]))
                     if 0 < delta < 60000:
                         growth.append(delta - chars / 2.15)
+            after = (labelled, single, looks, chained)
+            rows.append((os.path.basename(f)[:28], n) + tuple(x - y for x, y in zip(after, before)))
 
     cpt = st.median(ratios) if ratios else 2.15
     fixed = st.median(growth) if growth else 0
@@ -138,6 +144,11 @@ def main(roots, since=""):
     print(f"requests that re-send a tool result  p50={q(stick,.5)} p75={q(stick,.75)}")
     print(f"shell calls  labelled batches={labelled}  single-piece={single} "
           f"(read-only lookups={looks}, lookup right after lookup={chained})")
+    if per_agent:
+        print("\nper transcript (subagents are orchestrate workers)")
+        print(f"{'transcript':28} {'reqs':>5} {'label':>6} {'single':>6} {'lookup':>6} {'chain':>6}")
+        for r in rows:
+            print(f"{r[0]:28} {r[1]:>5} {r[2]:>6} {r[3]:>6} {r[4]:>6} {r[5]:>6}")
     for name in SHELL:
         k, o = sorted(inline[name]), sorted(over[name])
         if not k and not o:
@@ -170,4 +181,4 @@ if __name__ == "__main__":
     a = sys.argv[1:]
     since = a[a.index("--since") + 1] if "--since" in a else ""
     roots = [x for x in a if not x.startswith("--") and x != since]
-    main(roots or glob.glob(os.path.expanduser("~/.claude/projects/*")), since)
+    main(roots or glob.glob(os.path.expanduser("~/.claude/projects/*")), since, "--per-agent" in a)

@@ -9,6 +9,16 @@ description: >-
   audit and a reproducible A/B experiment.
 ---
 
+<!-- ====================== BEGIN NAV INDEX ====================== -->
+<!-- NAV INDEX — auto-generated symbol map (refresh via the navindex skill) -->
+<!--   L22     196B  onecall — one call per dependency layer -->
+<!--   L27     825B  Why -->
+<!--   L46     2.6K  The method -->
+<!--   L80     911B  The cap -->
+<!--   L97     1.2K  Tools -->
+<!--   L114    389B  What this does not change -->
+<!-- ======================= END NAV INDEX ======================= -->
+
 # onecall — one call per dependency layer
 
 **Invoked with a question?** Before the first call, write the list of pieces and their layers,
@@ -51,6 +61,10 @@ three calls. Splitting only adds round-trips.
    chars, `-h` prints help. `\|` and `-E 'a|b'` work; `command grep` is still rewritten.
    `/usr/bin/grep` bypasses it (raw lines, quotes work). Otherwise write `.` for the `"`. An empty
    grep result is a tooling suspect before it is a finding.
+   **Under PowerShell** a flag whose attached value holds spaces (`git log -S"two words"`) can
+   reach the program split in two; pass it as one quoted token (`"-Stwo words"`) or run that
+   piece under Bash. An empty result there is a quoting suspect too (tia F123: 3 of a worker's 6
+   lone `git log -S` calls were quoting retries).
 4. **Spend the leftover on the next layer.** Needed pieces came to 8k? The other ~17k carries the
    layer-1 pieces you can already predict, probes for both branches when the next step depends on
    an answer, and a cheap count (`grep -c`, `wc -c`) before any big sample. A speculative piece
@@ -91,7 +105,8 @@ Near misses (≥20k) were the same shapes: `cat` of whole CLAUDE.md/SKILL.md/sou
 - **Calibrate** `python scripts/calibrate.py [--sample N]`: replays the hook over past
   transcripts for a grid of `SMALL`/`STREAK` and prints nudges per session; `--sample` shows
   nudged streaks to judge by eye.
-- **Audit** `python scripts/audit.py [--since YYYY-MM-DD] [~/.claude/projects/<dir>]`: context per round-trip, fixed
+- **Audit** `python scripts/audit.py [--since YYYY-MM-DD] [--per-agent] [~/.claude/projects/<dir>]`: reads
+  subagent (orchestrate worker) transcripts too; `--per-agent` adds one row per transcript. Context per round-trip, fixed
   overhead per call, chars/token, overflows and near misses per tool, labelled vs single-piece.
 - **A/B** `bash scripts/ab/run.sh <repo>`: runs `task.txt` headless under both methods and
   `python scripts/ab/report.py` compares turns and tokens. Swap `task.txt` to test another task.
