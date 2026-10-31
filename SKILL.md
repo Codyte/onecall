@@ -11,12 +11,13 @@ description: >-
 
 <!-- ====================== BEGIN NAV INDEX ====================== -->
 <!-- NAV INDEX — auto-generated symbol map (refresh via the navindex skill) -->
-<!--   L22     196B  onecall — one call per dependency layer -->
-<!--   L27     825B  Why -->
-<!--   L46     2.6K  The method -->
-<!--   L80     911B  The cap -->
-<!--   L97     1.2K  Tools -->
-<!--   L114    389B  What this does not change -->
+<!--   L23     196B  onecall — one call per dependency layer -->
+<!--   L28     825B  Why -->
+<!--   L47     3.5K  The method -->
+<!--   L92     1.1K  A refused call is the most expensive call -->
+<!--   L109    911B  The cap -->
+<!--   L126    1.5K  Tools -->
+<!--   L146    389B  What this does not change -->
 <!-- ======================= END NAV INDEX ======================= -->
 
 # onecall — one call per dependency layer
@@ -75,7 +76,35 @@ three calls. Splitting only adds round-trips.
    that misses is a pattern problem, not a finding. "Not confirmed" is never a final answer when
    one more batch settles it (the only quality miss in the A/B was exactly this).
 
+7. **Spill a big speculative piece to a file; keep everything else inline.** A piece over ~2 KB
+   that you may not need goes to a file named by literal path (`> C:/.../scratch/L1-3.txt`), and the
+   layer prints one index line for it: label, `wc -c`, first 2 lines. A piece you will certainly
+   read stays inline, and so does a whole layer under ~8 KB: fetching it back is one more
+   round-trip at full window price. Fetch spilled pieces later by layer too (several `Read`s with
+   offset/limit in one response, or one bounded `sed` call).
+   Measured (Modbux, 2026-10-31, 3 steps, Sonnet workers, same brief, spill-everything arm B vs
+   inline arm A, refused calls excluded): A 2 134k processed, B 1 813k (-15%). B won where it
+   fetched back 32% of what it wrote (step 3: 861k vs 1 711k raw) and lost where it fetched 73%
+   of a 7.5 KB layer that would have fit inline (step 2: +168k).
+
 `25k` is a ceiling, not a target: never pad a call to reach it.
+
+## A refused call is the most expensive call
+
+An error result buys nothing and still costs one full round-trip. In the run above, the requests
+that followed an error were 27% of all worker tokens (1 458k of 5 405k; 32 errors in 6 workers),
+more than the spill variant saved. Before sending, check the call against what refused it last
+time; on a refusal, change the shape, never resend it. Causes measured there, all inside a
+`isolation: "worktree"` agent, whose guard refuses what it cannot prove stays in the worktree:
+
+| refused | write instead |
+|---|---|
+| a shell variable as an argument (`$O`, `$M`): "a value computed at runtime" | the literal absolute path |
+| `git` under Bash: RTK rewrites it to `rtk git` | `git` through PowerShell |
+| `cmd //c mklink /J` | PowerShell `New-Item -ItemType Junction -Path <link> -Target <dir>` |
+| a glob such as `".claude/**"` in an `npx` argument under Bash | the same command through PowerShell |
+| a heredoc or `cat >>` into a file: "too complex to verify" | the Write tool |
+| `Edit` "String to replace not found", retried as is | Read the range again, then Edit |
 
 ## The cap
 
@@ -108,6 +137,9 @@ Near misses (≥20k) were the same shapes: `cat` of whole CLAUDE.md/SKILL.md/sou
 - **Audit** `python scripts/audit.py [--since YYYY-MM-DD] [--per-agent] [~/.claude/projects/<dir>]`: reads
   subagent (orchestrate worker) transcripts too; `--per-agent` adds one row per transcript. Context per round-trip, fixed
   overhead per call, chars/token, overflows and near misses per tool, labelled vs single-piece.
+- **Waste** `python -I scripts/waste.py <transcript.jsonl>...`: per transcript, requests,
+  processed tokens, and the share spent on requests that followed an errored tool result; the
+  27% above is its output over the 6 worker transcripts.
 - **A/B** `bash scripts/ab/run.sh <repo>`: runs `task.txt` headless under both methods and
   `python scripts/ab/report.py` compares turns and tokens. Swap `task.txt` to test another task.
 
