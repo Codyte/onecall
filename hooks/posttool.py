@@ -16,7 +16,7 @@ Per-session counters live in the temp dir; `--summary SESSION_ID` prints them.
 import json, os, re, sys, tempfile
 
 CAP, NEAR, SMALL, STREAK = 30000, 25000, 2000, 3  # calibrated by scripts/calibrate.py
-LABEL = re.compile(r"=== ?[\d.]+")
+LABEL = re.compile(r"=== ?[\d.]+|\boc\.py\b")  # oc.py is a whole layer, never a single piece
 TOKEN = re.compile(r"[\w./-]{6,}|\b\d{2,}\b")  # paths, identifiers, line numbers
 ACTION = re.compile(r"\b(git (commit|push|add|checkout|reset|stash)|sed -i|rebuild|build|install|Set-Content"
                     r"|Out-File|Remove-Item|rm |mv |cp |taskkill|Stop-Process|\.write\(|open\([^)]*['\"][wa]['\"])")
@@ -156,6 +156,7 @@ def selftest():
     o = lambda n: "x" * n
     s = {}
     assert classify(s, "echo '=== 1 ==='; ls", o(500)) is None
+    z = {}; [classify(z, "python scripts/oc.py -f p.txt", o(99)) for _ in range(4)]; assert z["streak"] == 0 and not z.get("nudges")
     assert classify(s, "ls", o(100)) is None and classify(s, "pwd", o(100)) is None
     assert "single-piece" in classify(s, "git status", o(100))
     assert s["streak"] == 0 and s["nudges"] == 1

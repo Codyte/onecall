@@ -10,14 +10,15 @@ description: >-
 ---
 
 <!-- ====================== BEGIN NAV INDEX ====================== -->
-<!-- NAV INDEX — auto-generated symbol map (refresh via the navindex skill) -->
-<!--   L23     196B  onecall — one call per dependency layer -->
-<!--   L28     825B  Why -->
-<!--   L47     3.5K  The method -->
-<!--   L92     1.1K  A refused call is the most expensive call -->
-<!--   L109    911B  The cap -->
-<!--   L126    1.5K  Tools -->
-<!--   L146    389B  What this does not change -->
+<!-- NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex) -->
+<!--   L24     196B  onecall — one call per dependency layer -->
+<!--   L29     825B  Why -->
+<!--   L48     3.8K  The method -->
+<!--   L96     789B  oc.py: the default runner -->
+<!--   L114    1.1K  A refused call is the most expensive call -->
+<!--   L131    911B  The cap -->
+<!--   L148    1.5K  Tools -->
+<!--   L168    389B  What this does not change -->
 <!-- ======================= END NAV INDEX ======================= -->
 
 # onecall — one call per dependency layer
@@ -51,8 +52,11 @@ three calls. Splitting only adds round-trips.
    per layer**, whatever the topic. Unrelated pieces (git, a doc grep, `ls`, a tool version) are
    cheaper together than apart. Join with `;` and a numbered label (`echo "=== 1 ==="`,
    `=== 2.1 ===` for a sub-item), never `&&`: a failing piece must not kill the rest.
-3. **Bound every piece by construction.** `head -N | cut -c1-M` makes a piece at most N×M chars;
-   keep the sum of N×M under **25 000**. Unknown size: `head -c K`. Failing piece: `2>&1`.
+3. **`oc.py` runs the layer and does the budget.** Write the pieces, one per line, and pipe
+   them in (below); it measures each output in UTF-8 bytes, shares 25 000 by water-filling, cuts
+   what overflows and spills the full text to a file. No N×M arithmetic. Without it (a layer that
+   must be one hand-written command), bound each piece: `head -N | cut -c1-M`, sum under
+   **25 000**; unknown size `head -c K`; failing piece `2>&1`.
    Slice by stable text markers (`sed -n '/^## Fases/,/^## Next/p'`), never by line numbers,
    which need a previous call to learn. In source files the marker is an anchor plus context:
    `grep -n -A4 'return (f"onecall' hooks/posttool.py | cut -c1-240` fetches the match and its
@@ -67,7 +71,7 @@ three calls. Splitting only adds round-trips.
    piece under Bash. An empty result there is a quoting suspect too (tia F123: 3 of a worker's 6
    lone `git log -S` calls were quoting retries).
 4. **Spend the leftover on the next layer.** Needed pieces came to 8k? The other ~17k carries the
-   layer-1 pieces you can already predict, probes for both branches when the next step depends on
+   layer-1 pieces you can already predict (`?` pieces in oc.py: they only get what is left), probes for both branches when the next step depends on
    an answer, and a cheap count (`grep -c`, `wc -c`) before any big sample. A speculative piece
    stays in the window for ~42 turns, so it earns its place only if it is likely to save a call.
 5. **Split only when forced.** A layer over 25k splits by piece, never by topic; the pieces that
@@ -88,6 +92,24 @@ three calls. Splitting only adds round-trips.
    of a 7.5 KB layer that would have fit inline (step 2: +168k).
 
 `25k` is a ceiling, not a target: never pad a call to reach it.
+
+## oc.py: the default runner
+
+```
+python ~/.claude/skills/onecall/scripts/oc.py <<'EOF'
+log :: git log --oneline -15
+hooks :: grep -n 'def ' hooks/posttool.py
+? big :: cat SKILL.md
+ls
+EOF
+```
+- One piece per line, `label :: command`; `?` = speculative (gets only the leftover). `-f FILE`
+  instead of stdin (use it where a heredoc is refused; write the file with Write).
+- `--budget 25000` (bytes of the whole result), `--width 240` (longer lines cut, marked
+  `…[+N]`), `--shell pwsh`, `--timeout 60`. Pieces run in sequence, stderr merged, exit kept.
+- Prints `=== N label · exit E · shown/total B ===`. A cut piece keeps head and last lines; its
+  full output is at the `full:` path in that line: `Read` it with offset/limit in the next layer.
+- `--selftest` checks the allocator.
 
 ## A refused call is the most expensive call
 
