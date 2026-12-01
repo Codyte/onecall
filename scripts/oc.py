@@ -6,7 +6,8 @@ marks a speculative piece (it only gets the budget the required pieces leave). B
 `# comments` are skipped. Pieces run one after another (never in parallel), stdout+stderr merged.
 
 Output per piece: `=== N label · exit E · shown/total B ===` then the text. The budget (bytes of the
-whole printed result, default 25000) is shared by max-min fairness (water-filling): a piece that needs
+whole printed result, default 25000; auto-detected 9000 under Antigravity where the shell truncates
+at 10240 B, or `OC_BUDGET`) is shared by max-min fairness (water-filling): a piece that needs
 less than its share gives the rest to bigger ones. A cut piece keeps its head plus a few tail lines and
 its full output is spilled to <tmp>/oc/..., path in the label line (Read it with offset/limit).
 
@@ -136,7 +137,21 @@ def spiller():
     return spill
 
 
+def default_budget(env=None):
+    """Auto-select a safe byte budget for the host shell (OC_BUDGET > Antigravity 9000 > default 25000)."""
+    e = os.environ if env is None else env
+    raw = e.get("OC_BUDGET", "").strip()
+    if raw.isdigit() and int(raw) > 0:
+        return int(raw)
+    if any(e.get(k) for k in ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_APP_DATA_DIR")):
+        return 9000
+    return 25000
+
+
 def selftest():
+    assert default_budget({}) == 25000
+    assert default_budget({"ANTIGRAVITY_AGENT": "1"}) == 9000
+    assert default_budget({"ANTIGRAVITY_AGENT": "1", "OC_BUDGET": "12000"}) == 12000
     assert waterfill([10, 20, 1000], 100) == [10, 20, 70]            # leftover flows to the big one
     assert waterfill([500, 500], 100) == [50, 50] and waterfill([5, 5], 100) == [5, 5]
     assert sum(waterfill([300, 900, 40, 7000], 1000)) <= 1000
@@ -169,7 +184,7 @@ def selftest():
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-f", "--file")
-    ap.add_argument("--budget", type=int, default=25000)
+    ap.add_argument("--budget", type=int, default=default_budget())
     ap.add_argument("--width", type=int, default=240)
     ap.add_argument("--shell", choices=("bash", "pwsh"), default="bash")
     ap.add_argument("--timeout", type=int, default=60)

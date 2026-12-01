@@ -14,11 +14,11 @@ description: >-
 <!--   L24     196B  onecall — one call per dependency layer -->
 <!--   L29     825B  Why -->
 <!--   L48     3.8K  The method -->
-<!--   L96     789B  oc.py: the default runner -->
-<!--   L114    1.1K  A refused call is the most expensive call -->
-<!--   L131    911B  The cap -->
-<!--   L148    1.5K  Tools -->
-<!--   L168    389B  What this does not change -->
+<!--   L96     894B  oc.py: the default runner -->
+<!--   L115    1.1K  A refused call is the most expensive call -->
+<!--   L132    1.9K  The cap -->
+<!--   L161    1.5K  Tools -->
+<!--   L181    389B  What this does not change -->
 <!-- ======================= END NAV INDEX ======================= -->
 
 # onecall — one call per dependency layer
@@ -105,7 +105,8 @@ EOF
 ```
 - One piece per line, `label :: command`; `?` = speculative (gets only the leftover). `-f FILE`
   instead of stdin (use it where a heredoc is refused; write the file with Write).
-- `--budget 25000` (bytes of the whole result), `--width 240` (longer lines cut, marked
+- `--budget 25000` (bytes of the whole result; auto-defaults to `9000` inside Antigravity via
+  `ANTIGRAVITY_*` env vars, overridable with `OC_BUDGET`), `--width 240` (longer lines cut, marked
   `…[+N]`), `--shell pwsh`, `--timeout 60`. Pieces run in sequence, stderr merged, exit kept.
 - Prints `=== N label · exit E · shown/total B ===`. A cut piece keeps head and last lines; its
   full output is at the `full:` path in that line: `Read` it with offset/limit in the next layer.
@@ -130,11 +131,23 @@ time; on a refusal, change the shape, never resend it. Causes measured there, al
 
 ## The cap
 
-Both shell tools persist any result over **30 000 bytes (UTF-8, not chars)** to a file and
-return a ~2 KB preview (`<persisted-output> Output too large`). The whole batch is lost from view,
-not just the tail. Measured on both Bash and PowerShell: 29 000 ASCII chars inline, 31 000 ASCII
-overflow, and 15 500 accented chars (31 000 bytes) overflow too. `cut -c` counts chars, so
-text full of accents spends the budget about twice as fast: halve N×M for it.
+- **Claude Code** (`Bash`/`PowerShell`): persists any result over **30 000 UTF-8 bytes** to a file
+  and returns a ~2 KB preview (`<persisted-output> Output too large`). The whole batch is lost from
+  view, not just the tail. Measured on both Bash and PowerShell: 29 000 ASCII chars inline, 31 000
+  ASCII overflow, and 15 500 accented chars (31 000 bytes) overflow too. `cut -c` counts chars, so
+  text full of accents spends the budget about twice as fast: halve N×M for it. Target ≤ 25 000 B.
+- **Antigravity** (`run_command`): measured hard cap is **10 240 UTF-8 bytes (10 KiB)** *including*
+  the ~123-byte tool wrapper header (**~10 117 B net stdout**; `10 000` ASCII B inline, `10 240`
+  ASCII B and `6 000` accented chars = `12 000` UTF-8 B both truncate the middle, keeping ~9 886 B
+  and saving the full output to `.system_generated/steps/<N>/output.txt`). `read_file` has a 4.5×
+  higher cap (**46 080 bytes = 45 KiB / 800 lines**). `oc.py` auto-detects Antigravity and defaults
+  to `--budget 9000`.
+  - **Antigravity sizing recipe** (maximizes throughput in 1 round-trip without overflowing):
+    - Layer ≤ 9.5 KB → **1 `run_command`** (or `oc.py`, auto-9000 B).
+    - Layer 10–40 KB of independent pieces → **2–4 parallel `run_command` calls in the same turn**
+      (each ≤ 9.5 KB: 1 round-trip, zero truncation, up to ~38 KB returned cleanly).
+    - Continuous output > 10 KB → write to a file and read with **`read_file`** (up to 45 KiB per
+      call, or parallel `read_file` calls in one turn).
 
 Every one of the 15 real Bash overflows was a single unbounded piece, never too many pieces:
 
