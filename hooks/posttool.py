@@ -13,6 +13,23 @@ Silent on a normal call (it costs nothing then). It adds one line of context whe
 Per-session counters live in the temp dir; `--summary SESSION_ID` prints them.
 `--selftest` runs the classification checks. Never blocks: any error exits 0 silently.
 """
+# ====================== BEGIN NAV INDEX ======================
+# NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
+#   L36      94B  LABEL
+#   L37      82B  TOKEN
+#   L38     229B  ACTION
+#   L42     233B  result_text
+#   L50     308B  pieces
+#   L57      82B  program
+#   L61     582B  follows
+#   L71     970B  siblings
+#   L94     2.4K  classify
+#   L140    133B  state_path
+#   L144    157B  load
+#   L152    820B  main
+#   L172    3.8K  selftest
+# ======================= END NAV INDEX =======================
+
 import json, os, re, sys, tempfile
 
 CAP, NEAR, SMALL, STREAK = 30000, 25000, 2000, 3  # calibrated by scripts/calibrate.py

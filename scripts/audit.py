@@ -11,6 +11,20 @@ Reports, per corpus:
   - labelled batches (`=== N ===`) vs single-piece calls; of those, read-only lookups and lookups
     right after a lookup (upper bound on missed batches: grep -> sed of the lines found is a real layer)
 """
+# ====================== BEGIN NAV INDEX ======================
+# NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
+#   L35      31B  SHELL
+#   L36      35B  LABEL
+#   L37      61B  SIZE
+#   L38     140B  UNIT
+#   L40     235B  LOOK
+#   L45     220B  lookup
+#   L51     210B  text_of
+#   L59     1.4K  requests
+#   L91      87B  q
+#   L96     5.4K  main
+# ======================= END NAV INDEX =======================
+
 import glob, json, os, re, statistics as st, sys
 
 try:

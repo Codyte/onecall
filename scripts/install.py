@@ -7,6 +7,17 @@ Writes this checkout's absolute hook path, so each machine registers a command v
 home dir; rerunning after the skill folder moved repairs the stored path. `--check` only reports
 (exit 1 when missing or stale). Unreadable JSON or an unexpected shape leaves the file untouched.
 """
+# ====================== BEGIN NAV INDEX ======================
+# NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
+#   L23      28B  MATCHER
+#   L24      80B  HOOK
+#   L25      42B  COMMAND
+#   L28     102B  ours
+#   L32     688B  wire
+#   L45     815B  main
+#   L64     574B  selftest
+# ======================= END NAV INDEX =======================
+
 import json, os, pathlib, sys
 
 MATCHER = "Bash|PowerShell"

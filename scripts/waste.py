@@ -1,4 +1,8 @@
 """Per transcript: where processed tokens went. Usage: python -I waste.py <jsonl>..."""
+# ====================== BEGIN NAV INDEX ======================
+# NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
+# ======================= END NAV INDEX =======================
+
 import json, sys, os, collections
 
 for path in sys.argv[1:]:

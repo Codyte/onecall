@@ -8,6 +8,14 @@ session, using the hook's own rules (pieces, actions, dependent calls, user turn
 Standing rule: the hook stays silent on normal calls, so pick the pair whose p50 per session
 is 0-1. `--sample N` prints N nudged streaks at the current constants to judge them by eye.
 """
+# ====================== BEGIN NAV INDEX ======================
+# NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
+#   L21     170B  HERE
+#   L26     629B  calls
+#   L39     537B  replay
+#   L54     1.2K  main
+# ======================= END NAV INDEX =======================
+
 import glob, os, random, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))

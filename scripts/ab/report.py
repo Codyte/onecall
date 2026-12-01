@@ -1,3 +1,7 @@
+# ====================== BEGIN NAV INDEX ======================
+# NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
+# ======================= END NAV INDEX =======================
+
 import json, glob, os, sys
 
 sys.stdout.reconfigure(encoding="utf-8")

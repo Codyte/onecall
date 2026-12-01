@@ -1,3 +1,4 @@
 scripts/ab/out-*.json
 scripts/ab/err-*.txt
 __pycache__/
+.navindex-cache.json

@@ -14,6 +14,23 @@ its full output is spilled to <tmp>/oc/..., path in the label line (Read it with
   python scripts/oc.py [-f FILE] [--budget 25000] [--width 240] [--shell bash|pwsh] [--timeout 60]
   python scripts/oc.py --selftest
 """
+# ====================== BEGIN NAV INDEX ======================
+# NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
+#   L36      74B  RESERVE
+#   L39     367B  waterfill
+#   L49     469B  allocate
+#   L62     112B  clip
+#   L66     759B  fit
+#   L89     1.0K  assemble
+#   L108    440B  parse
+#   L124    508B  shell_argv
+#   L133    458B  run
+#   L144    352B  spiller
+#   L157    436B  default_budget
+#   L168    2.2K  selftest
+#   L201    967B  main
+# ======================= END NAV INDEX =======================
+
 import argparse, os, shutil, subprocess, sys, tempfile, time
 
 RESERVE = 256  # bytes kept per piece for its label line and cut marker
