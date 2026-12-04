@@ -15,24 +15,27 @@ Per-session counters live in the temp dir; `--summary SESSION_ID` prints them.
 """
 # ====================== BEGIN NAV INDEX ======================
 # NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-#   L36      94B  LABEL
-#   L37      82B  TOKEN
-#   L38     229B  ACTION
-#   L42     233B  result_text
-#   L50     308B  pieces
-#   L57      82B  program
-#   L61     582B  follows
-#   L71     970B  siblings
-#   L94     2.4K  classify
-#   L140    133B  state_path
-#   L144    157B  load
-#   L152    820B  main
-#   L172    3.8K  selftest
+#   L39      94B  LABEL
+#   L40      82B  TOKEN
+#   L41     229B  ACTION
+#   L45     233B  result_text
+#   L53     308B  pieces
+#   L60      82B  program
+#   L64     582B  follows
+#   L74     970B  siblings
+#   L97     2.5K  classify
+#   L143    133B  state_path
+#   L147    157B  load
+#   L155    1.9K  antigravity_recent_runs
+#   L202    885B  handle_antigravity
+#   L226    896B  main
+#   L249    5.0K  selftest
 # ======================= END NAV INDEX =======================
 
 import json, os, re, sys, tempfile
 
 CAP, NEAR, SMALL, STREAK = 30000, 25000, 2000, 3  # calibrated by scripts/calibrate.py
+AGY_CAP, AGY_NEAR = 10240, 9000  # Antigravity run_command hard cap (10 KiB) / near-cap
 LABEL = re.compile(r"=== ?[\d.]+|\boc\.py\b")  # oc.py is a whole layer, never a single piece
 TOKEN = re.compile(r"[\w./-]{6,}|\b\d{2,}\b")  # paths, identifiers, line numbers
 ACTION = re.compile(r"\b(git (commit|push|add|checkout|reset|stash)|sed -i|rebuild|build|install|Set-Content"
@@ -91,7 +94,7 @@ def siblings(transcript, tool_use_id, tail=262144):
     return rid, len(by_rid.get(rid, ())) or 1
 
 
-def classify(state, cmd, out, batch=1, rid=None, prompt=None, size=None):
+def classify(state, cmd, out, batch=1, rid=None, prompt=None, size=None, cap=CAP, near=NEAR):
     """Update state in place; return a message or None.
 
     batch = shell calls seen in request rid; prompt = id of the user turn (a new one resets the
@@ -104,20 +107,20 @@ def classify(state, cmd, out, batch=1, rid=None, prompt=None, size=None):
     if not sibling:
         chained = state.get("prompt") != prompt or (
             "prev_cmd" in state and follows(state["prev_cmd"], state["prev_out"], cmd))
-        state["prompt"], state["prev_cmd"], state["prev_out"] = prompt, cmd, out[:NEAR]
+        state["prompt"], state["prev_cmd"], state["prev_out"] = prompt, cmd, out[:near]
         if chained:
             state["streak"] = 0
     state["calls"] = state.get("calls", 0) + 1
     state["chars"] = state.get("chars", 0) + size
-    if size > CAP:
+    if size > cap:
         state["overflows"] = state.get("overflows", 0) + 1
         state["streak"] = 0
-        return (f"onecall: this result overflowed ({size:,} bytes > ~{CAP:,}); you only saw a ~2 KB preview. "
-                "Re-run as bounded pieces (head -N | cut -c1-M, sum of N*M under 25k) instead of reading the saved file whole.")
-    if size > NEAR:
+        return (f"onecall: this result overflowed ({size:,} bytes > ~{cap:,}); output was truncated. "
+                f"Re-run as bounded pieces (sum under {near:,} B) or split into parallel calls instead of reading the saved file whole.")
+    if size > near:
         state["near"] = state.get("near", 0) + 1
         state["streak"] = 0
-        return (f"onecall: {size:,} bytes, close to the ~{CAP:,}-byte cap where the whole result is lost. "
+        return (f"onecall: {size:,} bytes, close to the ~{cap:,}-byte cap where output gets truncated. "
                 "Bound each piece by construction next time.")
     if sibling:
         if state.pop("counted", False):
@@ -149,8 +152,82 @@ def load(sid):
         return {}
 
 
+def antigravity_recent_runs(transcript, after_step=-1, tail=524288):
+    """Extract (planner_step, prompt_step, [(cmd, out, size_override)]) for the latest Antigravity
+    PLANNER_RESPONSE with step_index > after_step that invoked run_command."""
+    if not transcript or not os.path.isfile(transcript):
+        return None, None, []
+    with open(transcript, "rb") as f:
+        f.seek(max(0, os.path.getsize(transcript) - tail))
+        raw = f.read().decode("utf-8", "replace").splitlines()
+    entries = []
+    for line in raw:
+        try:
+            entries.append(json.loads(line))
+        except ValueError:
+            continue
+    prompt = None
+    last_idx = None
+    for i, e in enumerate(entries):
+        t = e.get("type")
+        if t == "USER_INPUT":
+            prompt = e.get("step_index")
+        elif t == "PLANNER_RESPONSE" and isinstance(e.get("tool_calls"), list):
+            if (e.get("step_index") or 0) > after_step:
+                last_idx = i
+    if last_idx is None:
+        return None, prompt, []
+    planner = entries[last_idx]
+    pstep = planner.get("step_index") or 0
+    tcs = planner.get("tool_calls") or []
+    generics = []
+    for e in entries[last_idx + 1:]:
+        if e.get("type") in ("PLANNER_RESPONSE", "USER_INPUT"):
+            break
+        if e.get("type") == "GENERIC":
+            generics.append(e)
+    runs = []
+    for idx, tc in enumerate(tcs):
+        if tc.get("name") != "run_command":
+            continue
+        cmd = (tc.get("args") or {}).get("CommandLine") or ""
+        g = generics[idx] if idx < len(generics) else {}
+        out = g.get("content") if isinstance(g.get("content"), str) else ""
+        truncated = bool(g.get("truncated_fields")) or ".system_generated/steps/" in out
+        sz = max(len(out.encode("utf-8", "replace")), AGY_CAP + 1) if truncated else None
+        runs.append((cmd, out, sz))
+    return pstep, prompt, runs
+
+
+def handle_antigravity(ev):
+    """Antigravity PostInvocation hook: inspect latest run_command steps from transcriptPath."""
+    sid = ev.get("conversationId") or "antigravity"
+    state = load(sid)
+    pstep, prompt, runs = antigravity_recent_runs(ev.get("transcriptPath"), state.get("agy_step", -1))
+    if pstep is None or not runs:
+        print("{}")
+        return
+    msgs = []
+    batch = len(runs)
+    for cmd, out, sz in runs:
+        m = classify(state, cmd, out, batch=batch, rid=f"agy-{pstep}", prompt=prompt,
+                     size=sz, cap=AGY_CAP, near=AGY_NEAR)
+        if m:
+            msgs.append(m)
+    state["agy_step"] = pstep
+    with open(state_path(sid), "w", encoding="utf-8") as f:
+        json.dump(state, f)
+    if msgs:
+        print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": "\n".join(msgs)}}]}))
+    else:
+        print("{}")
+
+
 def main():
     ev = json.load(sys.stdin)
+    if "hookEventName" in ev:
+        handle_antigravity(ev)
+        return
     if ev.get("tool_name") not in ("Bash", "PowerShell"):
         return
     sid = ev.get("session_id")
@@ -216,6 +293,25 @@ def selftest():
     with tf.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8") as f:
         f.write("\n".join(json.dumps(r) for r in rows))
     assert siblings(f.name, "a") == ("r1", 2) and siblings(f.name, "c") == ("r2", 1) and siblings(f.name, "zz") == (None, 1)
+    os.remove(f.name)
+    # Antigravity PostInvocation transcript parsing + 10 KiB cap
+    agy_rows = [
+        {"step_index": 1, "type": "USER_INPUT", "content": "hi"},
+        {"step_index": 2, "type": "PLANNER_RESPONSE", "tool_calls": [
+            {"name": "read_file", "args": {"Path": "a.py"}},
+            {"name": "run_command", "args": {"CommandLine": "cat huge.txt"}},
+        ]},
+        {"step_index": 3, "type": "GENERIC", "content": "file body"},
+        {"step_index": 4, "type": "GENERIC", "content": "x" * 9500, "truncated_fields": ["content"]},
+    ]
+    with tf.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8") as f:
+        f.write("\n".join(json.dumps(r) for r in agy_rows))
+    pstep, pr, runs = antigravity_recent_runs(f.name, after_step=-1)
+    assert pstep == 2 and pr == 1 and len(runs) == 1 and runs[0][0] == "cat huge.txt" and runs[0][2] == AGY_CAP + 1
+    assert antigravity_recent_runs(f.name, after_step=2)[0] is None
+    as_ = {}
+    assert "overflowed" in classify(as_, runs[0][0], runs[0][1], size=runs[0][2], cap=AGY_CAP, near=AGY_NEAR)
+    assert "close to" in classify(as_, "ls", "x" * 9500, cap=AGY_CAP, near=AGY_NEAR)
     os.remove(f.name)
     print("selftest ok")
 
