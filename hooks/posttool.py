@@ -15,19 +15,21 @@ Per-session counters live in the temp dir; `--summary SESSION_ID` prints them.
 """
 # ====================== BEGIN NAV INDEX ======================
 # NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-#   L36      94B  LABEL
-#   L37      82B  TOKEN
-#   L38     229B  ACTION
-#   L42     233B  result_text
-#   L50     308B  pieces
-#   L57      82B  program
-#   L61     582B  follows
-#   L71     970B  siblings
-#   L94     2.4K  classify
-#   L140    133B  state_path
-#   L144    157B  load
-#   L152    820B  main
-#   L172    3.8K  selftest
+#   L38      94B  LABEL
+#   L39      82B  TOKEN
+#   L40     229B  ACTION
+#   L44     233B  result_text
+#   L52     308B  pieces
+#   L59      82B  program
+#   L63     582B  follows
+#   L73     970B  siblings
+#   L96     2.4K  classify
+#   L142    133B  state_path
+#   L146    157B  load
+#   L154    820B  main
+#   L174    879B  should_block
+#   L190    544B  pre
+#   L204    4.4K  selftest
 # ======================= END NAV INDEX =======================
 
 import json, os, re, sys, tempfile
@@ -169,7 +171,44 @@ def main():
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": msg}}))
 
 
+def should_block(state, cmd):
+    """PreToolUse gate: refuse the 3rd isolated read-only single-piece call that does not follow from
+    the previous result. Retrying the identical command goes through (a false positive costs one call)."""
+    if state.get("denied") == cmd:
+        state["denied"] = None
+        return None
+    if state.get("streak", 0) < STREAK - 1 or pieces(cmd) > 1 or LABEL.search(cmd) or ACTION.search(cmd):
+        return None
+    if "prev_cmd" in state and follows(state["prev_cmd"], state["prev_out"], cmd):
+        return None
+    state["denied"] = cmd
+    state["blocks"] = state.get("blocks", 0) + 1
+    return (f"onecall: {state['streak']} small isolated calls already ran. Group this with the next questions into ONE call "
+            "(`=== N ===` labels, bound each piece with head -N | cut -c1-M). Resend the identical command to override.")
+
+
+def pre():
+    ev = json.load(sys.stdin)
+    if ev.get("tool_name") not in ("Bash", "PowerShell"):
+        return
+    sid = ev.get("session_id")
+    state = load(sid)
+    msg = should_block(state, (ev.get("tool_input") or {}).get("command", ""))
+    with open(state_path(sid), "w", encoding="utf-8") as f:
+        json.dump(state, f)
+    if msg:
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                  "permissionDecisionReason": msg}}))
+
+
 def selftest():
+    o = lambda n: "x" * n
+    g = {"streak": 2, "prev_cmd": "ls", "prev_out": "x" * 100}  # the block gate
+    assert "ONE call" in should_block(g, "pwd") and should_block(g, "pwd") is None  # retry passes
+    g = {"streak": 2, "prev_cmd": "ls", "prev_out": "x" * 100}
+    assert should_block(g, "echo '=== 1 ==='; pwd") is None and should_block(g, "git commit -m x") is None
+    assert should_block({"streak": 1}, "pwd") is None
+    assert should_block({"streak": 2, "prev_cmd": "grep -n a b", "prev_out": "b:244: a"}, "sed -n '244,250p' b") is None
     o = lambda n: "x" * n
     s = {}
     assert classify(s, "echo '=== 1 ==='; ls", o(500)) is None
@@ -223,6 +262,11 @@ def selftest():
 if __name__ == "__main__":
     if "--selftest" in sys.argv:
         selftest()
+    elif "--pre" in sys.argv:
+        try:
+            pre()
+        except Exception:
+            pass
     elif "--summary" in sys.argv:
         print(json.dumps(load(sys.argv[-1]), indent=1))
     else:
