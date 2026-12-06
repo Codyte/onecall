@@ -13,16 +13,17 @@ Reports, per corpus:
 """
 # ====================== BEGIN NAV INDEX ======================
 # NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-#   L35      31B  SHELL
-#   L36      35B  LABEL
-#   L37      61B  SIZE
-#   L38     140B  UNIT
-#   L40     235B  LOOK
-#   L45     220B  lookup
-#   L51     210B  text_of
-#   L59     1.4K  requests
-#   L91      87B  q
-#   L96     5.4K  main
+#   L36      31B  SHELL
+#   L37      35B  LABEL
+#   L38      61B  SIZE
+#   L39     140B  UNIT
+#   L41     235B  LOOK
+#   L46     310B  pieces
+#   L53     220B  lookup
+#   L59     210B  text_of
+#   L67     1.4K  requests
+#   L99      87B  q
+#   L104    5.9K  main
 # ======================= END NAV INDEX =======================
 
 import glob, json, os, re, statistics as st, sys
@@ -40,6 +41,13 @@ UNIT = {"B": 1, "KB": 1024, "MB": 1024 ** 2}
 LOOK = re.compile(r"^(?:cd \S+ *(?:;|&&) *)?(?:\w+=\S+ +)*(grep|rg|cat|head|tail|sed -n|ls|find|wc|"
                   r"git (?:log|status|show|diff|grep)|get-content|select-string|get-childitem|gci|type)\b",
                   re.I)
+
+
+def pieces(cmd):
+    """Top-level commands, not counting cd/echo/assignments (same rule as hooks/posttool.py)."""
+    cmd = re.split(r"<<-?\s*['\"]?\w+", cmd)[0]
+    return sum(1 for s in re.split(r";|&&|\|\||\n", cmd)
+               if s.strip() and not re.match(r"(cd|echo|set|export|\w+=)\b", s.strip()))
 
 
 def lookup(t):
@@ -97,7 +105,7 @@ def main(roots, since="", per_agent=False):
     ctx, ratios, stick, growth = [], [], [], []
     inline = {t: [] for t in SHELL}
     over = {t: [] for t in SHELL}
-    labelled = single = looks = chained = sessions = 0
+    labelled = single = looks = chained = sessions = chunked = 0
     rows = []   # per transcript: master sessions and their subagents (orchestrate workers)
     for root in roots:
         for f in sorted(glob.glob(os.path.join(root, "*.jsonl"))
@@ -117,6 +125,8 @@ def main(roots, since="", per_agent=False):
                     if t.get("name") in SHELL:
                         if LABEL.search(cmd):
                             labelled += 1
+                        elif pieces(cmd) > 1:
+                            chunked += 1   # several commands joined by ; or && with no === labels: still one round-trip
                         else:
                             single += 1
                             looks += lookup(t)
@@ -156,8 +166,11 @@ def main(roots, since="", per_agent=False):
           f"p50={fixed:,.0f} p75={q(growth,.75):,.0f} tokens")
     print(f"chars/token in tool results  median={cpt:.2f} (n={len(ratios)})")
     print(f"requests that re-send a tool result  p50={q(stick,.5)} p75={q(stick,.75)}")
-    print(f"shell calls  labelled batches={labelled}  single-piece={single} "
+    print(f"shell calls  labelled batches={labelled}  multi-piece without labels={chunked}  single-piece={single} "
           f"(read-only lookups={looks}, lookup right after lookup={chained})")
+    print(f"  batched share (labelled + multi-piece) = {100 * (labelled + chunked) / max(1, labelled + chunked + single):.0f}% of shell calls; "
+          "the number to watch is 'lookup right after lookup', not the share")
+    print("  window sources, cost split and the gate replay: python scripts/measure.py [--since D] --gate")
     if per_agent:
         print("\nper transcript (subagents are orchestrate workers)")
         print(f"{'transcript':28} {'reqs':>5} {'label':>6} {'single':>6} {'lookup':>6} {'chain':>6}")

@@ -15,29 +15,32 @@ Per-session counters live in the temp dir; `--summary SESSION_ID` prints them.
 """
 # ====================== BEGIN NAV INDEX ======================
 # NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-#   L39      94B  LABEL
-#   L40      82B  TOKEN
-#   L41     229B  ACTION
-#   L45     233B  result_text
-#   L53     308B  pieces
-#   L60      82B  program
-#   L64     374B  follows
-#   L72     388B  depends
-#   L79     970B  siblings
-#   L102    2.7K  classify
-#   L151    133B  state_path
-#   L155    157B  load
-#   L163    820B  main
-#   L183    877B  should_block
-#   L199    544B  pre
-#   L213    4.9K  selftest
+#   L41      94B  LABEL
+#   L42      86B  TOKEN
+#   L43      90B  MARK
+#   L44     229B  ACTION
+#   L48     233B  result_text
+#   L56     308B  pieces
+#   L63      82B  program
+#   L67     729B  follows
+#   L79      94B  SLICE
+#   L82     724B  depends
+#   L94     970B  siblings
+#   L117    2.7K  classify
+#   L166    133B  state_path
+#   L170    157B  load
+#   L178    820B  main
+#   L198    877B  should_block
+#   L214    544B  pre
+#   L228    5.4K  selftest
 # ======================= END NAV INDEX =======================
 
 import json, os, re, sys, tempfile
 
 CAP, NEAR, SMALL, STREAK = 30000, 25000, 2000, 3  # calibrated by scripts/calibrate.py
 LABEL = re.compile(r"=== ?[\d.]+|\boc\.py\b")  # oc.py is a whole layer, never a single piece
-TOKEN = re.compile(r"[\w./-]{6,}|\b\d{2,}\b")  # paths, identifiers, line numbers
+TOKEN = re.compile(r"[\w./\\:-]{6,}|\b\d{3,}\b")  # candidate paths, identifiers, ids
+MARK = re.compile(r"[/\\._]|\d")  # a candidate counts only with a path/identifier marker
 ACTION = re.compile(r"\b(git (commit|push|add|checkout|reset|stash)|sed -i|rebuild|build|install|Set-Content"
                     r"|Out-File|Remove-Item|rm |mv |cp |taskkill|Stop-Process|\.write\(|open\([^)]*['\"][wa]['\"])")
 
@@ -62,18 +65,30 @@ def program(cmd):
 
 
 def follows(prev_cmd, prev_out, cmd):
-    """cmd depends on the previous call: a retry of it (same program, or an empty/tiny result),
-    reuses a token its output produced, or slices near a line number it printed (90,116 after 94)."""
-    if program(prev_cmd) == program(cmd) or len(prev_out.strip()) < 80:
+    """cmd depends on the previous call: a retry after an empty/tiny result, reuses a path or
+    identifier its output produced, or slices near a line number it printed (90,116 after 94).
+    Running the same program again is NOT a dependency (grep, grep, grep on new targets is one layer;
+    measure.py 2026-12-06: that shortcut hid the most common missed batch)."""
+    if len(prev_out.strip()) < 80:
         return True
     return depends(prev_cmd, prev_out, cmd)
 
 
+# numbers that locate a slice (sed -n '90,116p', offset/--line/-L N): the only numbers that can follow a line
+# number a previous output printed. Bounding flags (head -40, cut -c1-200, -A 3) are scaffolding, not slices.
+SLICE = re.compile(r"sed\s+-n\s+['\"]?(\d+)(?:,(\d+))?|(?:offset|--lines?|-L)[= ]\s*(\d+)")
+
+
 def depends(prev_cmd, prev_out, cmd):
-    """Strict: cmd reuses a token or a nearby line number that the previous output produced."""
-    seen = {int(n) for n in re.findall(r"\d+", prev_out) if n not in prev_cmd}
-    return any(t in prev_out and t not in prev_cmd for t in TOKEN.findall(cmd)) or any(
-        abs(int(n) - s) <= 20 for n in re.findall(r"\b\d{2,}\b", cmd) for s in seen)
+    """Strict: cmd reuses a path/identifier or a nearby line number that the previous output produced.
+    Words and flags (`--file`, `python`, `workspace`) do not count: only tokens with a path or
+    identifier marker (/ \\ . _ or a digit), and line numbers only inside a slice (sed -n 'A,Bp', offset)."""
+    toks = [t for t in TOKEN.findall(cmd) if not t.startswith("-") and MARK.search(t)]
+    if any(t in prev_out and t not in prev_cmd for t in toks):
+        return True
+    lines = {int(n) for n in re.findall(r"\d+", prev_out) if n not in prev_cmd}
+    nums = [g for m in SLICE.findall(cmd) for g in m if g]
+    return any(abs(int(n) - s) <= 20 for n in nums for s in lines)
 
 
 def siblings(transcript, tool_use_id, tail=262144):
@@ -243,6 +258,11 @@ def selftest():
     big = "x" * 100
     assert follows("python find.py", big + " lines 94/99/112", "sed -n '90,116p' posttool.py")  # near, no shared token
     assert not follows("ls", big, "pwd") and not follows("ls", big + " 94", "sed -n '300,320p' y")
+    # measure.py 2026-12-06: flags, bounds and same-program reruns were read as dependencies
+    assert not depends("python a.py --file x", big + " --file python import workspace", "python b.py --file y")
+    assert not depends("grep -n foo a.py", "a.py:44: foo\\n" + big, "grep -n bar c.py | head -40 | cut -c1-200")
+    assert not follows("grep -rn foo src", big, "grep -rn bar docs")  # same program, new target: one layer
+    assert depends("ls src", big + "\\nsrc/app/main.py", "cat src/app/main.py")  # a path the output produced
     u = {}  # a new user turn and a dependent call both reset the streak
     classify(u, "ls", o(99), prompt="p1"); classify(u, "pwd", o(99), prompt="p1"); assert u["streak"] == 2
     classify(u, "whoami", o(99), prompt="p2"); assert u["streak"] == 1

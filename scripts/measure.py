@@ -212,9 +212,11 @@ def replay(sessions):
                 else:
                     quiet += 1
                     pc, po = state["prev_cmd"], state["prev_out"]
-                    tok = [t for t in P.TOKEN.findall(cmd) if t in po and t not in pc and not t.isdigit()]
+                    tok = [t for t in P.TOKEN.findall(cmd) if not t.startswith("-") and P.MARK.search(t)
+                           and t in po and t not in pc]
                     seen = {int(n) for n in re.findall(r"\d+", po) if n not in pc}
-                    num = any(abs(int(n) - x) <= 20 for n in re.findall(r"\b\d{2,}\b", cmd) for x in seen)
+                    sl = [g for m in P.SLICE.findall(cmd) for g in m if g]
+                    num = any(abs(int(n) - x) <= 20 for n in sl for x in seen)
                     if tok:
                         why["word/path token"] += 1
                         for t in tok[:3]:

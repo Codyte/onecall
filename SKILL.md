@@ -17,8 +17,8 @@ description: >-
 <!--   L96     894B  oc.py: the default runner -->
 <!--   L115    1.1K  A refused call is the most expensive call -->
 <!--   L132    1.9K  The cap -->
-<!--   L161    1.5K  Tools -->
-<!--   L181    389B  What this does not change -->
+<!--   L161    2.3K  Tools -->
+<!--   L191    389B  What this does not change -->
 <!-- ======================= END NAV INDEX ======================= -->
 
 # onecall — one call per dependency layer
@@ -172,6 +172,16 @@ Near misses (≥20k) were the same shapes: `cat` of whole CLAUDE.md/SKILL.md/sou
 - **Audit** `python scripts/audit.py [--since YYYY-MM-DD] [--per-agent] [~/.claude/projects/<dir>]`: reads
   subagent (orchestrate worker) transcripts too; `--per-agent` adds one row per transcript. Context per round-trip, fixed
   overhead per call, chars/token, overflows and near misses per tool, labelled vs single-piece.
+- **Measure** `python scripts/measure.py [--since YYYY-MM-DD] [--gate]` (read-only): first-request window,
+  window growth by source weighted by re-reads, input/cache/output cost split, a replay of the gate over the
+  transcripts, and lone read-only calls in a row across ALL tools. First run, 101 sessions since 2026-11-01
+  (10,962 requests): the fixed prefix is ~87k tokens (tool schemas, system prompt, skill and MCP listings,
+  CLAUDE.md, SessionStart hooks) and is re-read every round-trip; cache reads are 61% of the relative cost,
+  output 12%; tool results are only 29% of window growth; only 2% of requests are a lone read right after a
+  lone read, so call-count is NOT the main lever. The levers are the prefix and the session length (hand off at
+  a step boundary above ~100k). `audit.py` now counts multi-piece commands without labels as batched
+  (batched share 15% -> 77% the same day).
+
 - **Waste** `python -I scripts/waste.py <transcript.jsonl>...`: per transcript, requests,
   processed tokens, and the share spent on requests that followed an errored tool result; the
   27% above is its output over the 6 worker transcripts.
