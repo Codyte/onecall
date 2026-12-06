@@ -15,21 +15,22 @@ Per-session counters live in the temp dir; `--summary SESSION_ID` prints them.
 """
 # ====================== BEGIN NAV INDEX ======================
 # NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-#   L38      94B  LABEL
-#   L39      82B  TOKEN
-#   L40     229B  ACTION
-#   L44     233B  result_text
-#   L52     308B  pieces
-#   L59      82B  program
-#   L63     582B  follows
-#   L73     970B  siblings
-#   L96     2.4K  classify
-#   L142    133B  state_path
-#   L146    157B  load
-#   L154    820B  main
-#   L174    879B  should_block
-#   L190    544B  pre
-#   L204    4.4K  selftest
+#   L39      94B  LABEL
+#   L40      82B  TOKEN
+#   L41     229B  ACTION
+#   L45     233B  result_text
+#   L53     308B  pieces
+#   L60      82B  program
+#   L64     374B  follows
+#   L72     388B  depends
+#   L79     970B  siblings
+#   L102    2.7K  classify
+#   L151    133B  state_path
+#   L155    157B  load
+#   L163    820B  main
+#   L183    877B  should_block
+#   L199    544B  pre
+#   L213    4.9K  selftest
 # ======================= END NAV INDEX =======================
 
 import json, os, re, sys, tempfile
@@ -65,6 +66,11 @@ def follows(prev_cmd, prev_out, cmd):
     reuses a token its output produced, or slices near a line number it printed (90,116 after 94)."""
     if program(prev_cmd) == program(cmd) or len(prev_out.strip()) < 80:
         return True
+    return depends(prev_cmd, prev_out, cmd)
+
+
+def depends(prev_cmd, prev_out, cmd):
+    """Strict: cmd reuses a token or a nearby line number that the previous output produced."""
     seen = {int(n) for n in re.findall(r"\d+", prev_out) if n not in prev_cmd}
     return any(t in prev_out and t not in prev_cmd for t in TOKEN.findall(cmd)) or any(
         abs(int(n) - s) <= 20 for n in re.findall(r"\b\d{2,}\b", cmd) for s in seen)
@@ -104,6 +110,9 @@ def classify(state, cmd, out, batch=1, rid=None, prompt=None, size=None):
     sibling = rid is not None and rid == state.get("rid")
     state["rid"] = rid
     if not sibling:
+        iso = state.get("prompt") == prompt and "prev_cmd" in state and not depends(state["prev_cmd"], state["prev_out"], cmd)
+        quiet = batch == 1 and pieces(cmd) <= 1 and not LABEL.search(cmd) and not ACTION.search(cmd) and size < SMALL
+        state["iso"] = state.get("iso", 0) + 1 if (iso and quiet) else 0
         chained = state.get("prompt") != prompt or (
             "prev_cmd" in state and follows(state["prev_cmd"], state["prev_out"], cmd))
         state["prompt"], state["prev_cmd"], state["prev_out"] = prompt, cmd, out[:NEAR]
@@ -177,13 +186,13 @@ def should_block(state, cmd):
     if state.get("denied") == cmd:
         state["denied"] = None
         return None
-    if state.get("streak", 0) < STREAK - 1 or pieces(cmd) > 1 or LABEL.search(cmd) or ACTION.search(cmd):
+    if state.get("iso", 0) < STREAK - 1 or pieces(cmd) > 1 or LABEL.search(cmd) or ACTION.search(cmd):
         return None
-    if "prev_cmd" in state and follows(state["prev_cmd"], state["prev_out"], cmd):
+    if "prev_cmd" in state and depends(state["prev_cmd"], state["prev_out"], cmd):
         return None
     state["denied"] = cmd
     state["blocks"] = state.get("blocks", 0) + 1
-    return (f"onecall: {state['streak']} small isolated calls already ran. Group this with the next questions into ONE call "
+    return (f"onecall: {state['iso']} isolated read-only calls already ran. Group this with the next questions into ONE call "
             "(`=== N ===` labels, bound each piece with head -N | cut -c1-M). Resend the identical command to override.")
 
 
@@ -203,12 +212,12 @@ def pre():
 
 def selftest():
     o = lambda n: "x" * n
-    g = {"streak": 2, "prev_cmd": "ls", "prev_out": "x" * 100}  # the block gate
+    g = {"iso": 2, "prev_cmd": "ls", "prev_out": "x" * 100}  # the block gate
     assert "ONE call" in should_block(g, "pwd") and should_block(g, "pwd") is None  # retry passes
-    g = {"streak": 2, "prev_cmd": "ls", "prev_out": "x" * 100}
+    g = {"iso": 2, "prev_cmd": "ls", "prev_out": "x" * 100}
     assert should_block(g, "echo '=== 1 ==='; pwd") is None and should_block(g, "git commit -m x") is None
-    assert should_block({"streak": 1}, "pwd") is None
-    assert should_block({"streak": 2, "prev_cmd": "grep -n a b", "prev_out": "b:244: a"}, "sed -n '244,250p' b") is None
+    assert should_block({"iso": 1}, "pwd") is None
+    assert should_block({"iso": 2, "prev_cmd": "grep -n a b", "prev_out": "b:244: a"}, "sed -n '244,250p' b") is None
     o = lambda n: "x" * n
     s = {}
     assert classify(s, "echo '=== 1 ==='; ls", o(500)) is None
@@ -256,6 +265,10 @@ def selftest():
         f.write("\n".join(json.dumps(r) for r in rows))
     assert siblings(f.name, "a") == ("r1", 2) and siblings(f.name, "c") == ("r2", 1) and siblings(f.name, "zz") == (None, 1)
     os.remove(f.name)
+    i = {}  # iso counts calls with no token reuse, even when the output is tiny; a dependent call resets it
+    classify(i, "wc -l a.py", "276", prompt="p"); classify(i, "wc -l b.py", "30", prompt="p"); classify(i, "git branch", "main", prompt="p")
+    assert i["iso"] == 2 and should_block(i, "ls scripts") is not None
+    classify(i, "grep -n foo a.py", "a.py:244: foo", prompt="p"); classify(i, "sed -n '244,250p' a.py", "x", prompt="p"); assert i["iso"] == 0
     print("selftest ok")
 
 
