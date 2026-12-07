@@ -17,8 +17,8 @@ description: >-
 <!--   L96     894B  oc.py: the default runner -->
 <!--   L115    1.1K  A refused call is the most expensive call -->
 <!--   L132    1.9K  The cap -->
-<!--   L161    2.3K  Tools -->
-<!--   L191    389B  What this does not change -->
+<!--   L161    2.7K  Tools -->
+<!--   L195    389B  What this does not change -->
 <!-- ======================= END NAV INDEX ======================= -->
 
 # onecall — one call per dependency layer
@@ -172,6 +172,10 @@ Near misses (≥20k) were the same shapes: `cat` of whole CLAUDE.md/SKILL.md/sou
 - **Audit** `python scripts/audit.py [--since YYYY-MM-DD] [--per-agent] [~/.claude/projects/<dir>]`: reads
   subagent (orchestrate worker) transcripts too; `--per-agent` adds one row per transcript. Context per round-trip, fixed
   overhead per call, chars/token, overflows and near misses per tool, labelled vs single-piece.
+- **Antigravity Audit** `python scripts/audit_agy.py [--since YYYY-MM-DD] [--top N] [--json]`: audits
+  `~/.gemini/antigravity/brain/*/transcript_full.jsonl` (Main + Subagents) for token consumption, cache
+  busts (`model_switch`, `idle_gap_>5m`), `/handoff` cap simulation (100k/150k), shell 10 KiB overflows,
+  `read_file` blind walks, `update_steps`-alone waste, `flash` routing %, and polling violations.
 - **Measure** `python scripts/measure.py [--since YYYY-MM-DD] [--gate]` (read-only): first-request window,
   window growth by source weighted by re-reads, input/cache/output cost split, a replay of the gate over the
   transcripts, and lone read-only calls in a row across ALL tools. First run, 101 sessions since 2026-11-01
