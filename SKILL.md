@@ -11,17 +11,22 @@ description: >-
 
 <!-- ====================== BEGIN NAV INDEX ====================== -->
 <!-- NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex) -->
-<!--   L24     196B  onecall — one call per dependency layer -->
-<!--   L29     825B  Why -->
-<!--   L48     3.8K  The method -->
-<!--   L96     894B  oc.py: the default runner -->
-<!--   L115    1.1K  A refused call is the most expensive call -->
-<!--   L132    1.9K  The cap -->
-<!--   L161    2.7K  Tools -->
-<!--   L195    389B  What this does not change -->
+<!--   L24     527B  onecall — one call per dependency layer -->
+<!--   L34     825B  Why -->
+<!--   L53     3.8K  The method -->
+<!--   L101    894B  oc.py: the default runner -->
+<!--   L120    1.1K  A refused call is the most expensive call -->
+<!--   L137    1.9K  The cap -->
+<!--   L166    3.1K  Tools -->
+<!--   L204    389B  What this does not change -->
 <!-- ======================= END NAV INDEX ======================= -->
 
 # onecall — one call per dependency layer
+
+**Invoked with `init` (`/onecall init`)?** Run `python ~/.agents/skills/onecall/scripts/install.py`
+(or `--check` for read-only) to configure `onecall` across all detected agent hosts on this machine
+(Claude Code `PostToolUse`, Antigravity `PostInvocation` in `~/.gemini/config/hooks.json`, and
+skill junctions for Claude/Codex).
 
 **Invoked with a question?** Before the first call, write the list of pieces and their layers,
 then make one labelled call per layer (§ The method).
@@ -160,7 +165,11 @@ Near misses (≥20k) were the same shapes: `cat` of whole CLAUDE.md/SKILL.md/sou
 
 ## Tools
 
-- **Hook** `hooks/posttool.py` (PostToolUse, `Bash|PowerShell`): silent on normal calls. Speaks
+- **Init** `python scripts/install.py [--check] [--host all|claude|antigravity|codex]`: idempotently
+  wires `hooks/posttool.py` for every installed agent on the machine — Claude Code (`PostToolUse`
+  in `~/.claude/settings.json`), Antigravity (`PostInvocation` in `~/.gemini/config/hooks.json`,
+  with the 10 KiB / 9 KB cap), and skill junctions for Claude/Codex.
+- **Hook** `hooks/posttool.py` (`PostToolUse` on Claude Code, `PostInvocation` on Antigravity): silent on normal calls. Speaks
   one line on overflow, on a result over 25k, or after 3 small single-piece calls in a row
   that did not depend on each other (no retry, no token reused from the previous output, no
   action like a commit or build, same user turn, not parallel siblings). Replayed over 11k past
