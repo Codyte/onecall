@@ -16,22 +16,28 @@ its full output is spilled to <tmp>/oc/..., path in the label line (Read it with
 """
 # ====================== BEGIN NAV INDEX ======================
 # NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-#   L36      74B  RESERVE
-#   L39     367B  waterfill
-#   L49     469B  allocate
-#   L62     112B  clip
-#   L66     759B  fit
-#   L89     1.0K  assemble
-#   L108    440B  parse
-#   L124    508B  shell_argv
-#   L133    458B  run
-#   L144    352B  spiller
-#   L157    436B  default_budget
-#   L168    2.2K  selftest
-#   L201    967B  main
+#   L42      74B  RESERVE
+#   L45     367B  waterfill
+#   L55     469B  allocate
+#   L68     112B  clip
+#   L72     759B  fit
+#   L95     1.6K  assemble
+#   L123    440B  parse
+#   L139    508B  shell_argv
+#   L148    458B  run
+#   L159    352B  spiller
+#   L172    436B  default_budget
+#   L183    2.7K  selftest
+#   L223    1.1K  main
 # ======================= END NAV INDEX =======================
 
 import argparse, os, shutil, subprocess, sys, tempfile, time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    import navbridge
+except Exception:
+    navbridge = None
 
 RESERVE = 256  # bytes kept per piece for its label line and cut marker
 
@@ -86,8 +92,8 @@ def fit(lines, a):
     return head, tail, len(lines) - len(head) - len(tail)
 
 
-def assemble(results, budget, width, spill):
-    """results: dicts n,label,spec,exit,text. Returns the printed text (UTF-8 bytes <= budget when feasible)."""
+def assemble(results, budget, width, spill, nav_map=True):
+    """results: dicts n,label,spec,exit,text[,cmd]. Returns the printed text (UTF-8 bytes <= budget when feasible)."""
     pre = [[clip(l, width) for l in r["text"].splitlines()] for r in results]
     needs = [sum(len(l.encode()) + 1 for l in ls) for ls in pre]
     shares = allocate(needs, [r["spec"] for r in results], max(0, budget - RESERVE * len(results)))
@@ -95,9 +101,18 @@ def assemble(results, budget, width, spill):
     for r, ls, need, a in zip(results, pre, needs, shares):
         raw = len(r["text"].encode())
         head, tail, omitted = fit(ls, a)
-        body = head + ([f"…[{omitted} lines cut]"] if omitted else []) + tail
+        omap_lines = []
+        if omitted and nav_map and navbridge is not None and a >= 600:
+            hint = navbridge.guess_path_from_cmd(r.get("cmd") or r["label"])
+            omap = navbridge.outline_text(r["text"], path_hint=hint, max_bytes=min(900, a // 3), max_entries=20)
+            if omap:
+                omap_bytes = len(omap.encode("utf-8")) + 1
+                if omap_bytes < a - 120:
+                    omap_lines = omap.splitlines()
+                    head, tail, omitted = fit(ls, a - omap_bytes)
+        body = omap_lines + head + ([f"…[{omitted} lines cut]"] if omitted else []) + tail
         cut = omitted or any(len(l) > width for l in r["text"].splitlines())
-        shown = sum(len(l.encode()) + 1 for l in head + tail)
+        shown = sum(len(l.encode()) + 1 for l in omap_lines + head + tail)
         lab = r["label"][:40]
         path = spill(r["n"], r["text"]) if cut else None
         out.append(f"=== {r['n']} {lab} · exit {r['exit']} · {shown}/{raw} B" + (f" · full: {path}" if path else "") + " ===")
@@ -195,6 +210,13 @@ def selftest():
     assert "full:" not in s.split("=== 2")[0]                          # the small piece is whole, no spill
     assert [p[3] for p in parse("a :: b\n?c\n# x\n\nd")] == [False, True, False]
     assert parse("lab :: ls -l")[0][1:3] == ("lab", "ls -l") and parse("ls")[0][1] == "ls"
+    # cut code piece receives an inline navindex map and stays strictly <= budget
+    big_py = "\n".join(f"def func_{i}():\n    return '{'x' * 40}'\n" for i in range(250))
+    ms = assemble([dict(n=1, label="code", cmd="cat demo.py", spec=False, exit=0, text=big_py)],
+                  3000, 240, lambda n, t: "/tmp/oc-py")
+    assert len(ms.encode("utf-8")) <= 3000, len(ms.encode("utf-8"))
+    if navbridge and navbridge.navindex_present():
+        assert "[navindex map" in ms and "func_0" in ms and "full: /tmp/oc-py" in ms, ms[:400]
     print("oc selftest ok")
 
 
@@ -205,6 +227,7 @@ def main():
     ap.add_argument("--width", type=int, default=240)
     ap.add_argument("--shell", choices=("bash", "pwsh"), default="bash")
     ap.add_argument("--timeout", type=int, default=60)
+    ap.add_argument("--no-map", action="store_true", help="disable inline navindex map on cut pieces")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
     if a.selftest:
@@ -213,8 +236,8 @@ def main():
     results = []
     for n, label, cmd, spec in parse(text):
         code, out = run(cmd, a.shell, a.timeout)
-        results.append(dict(n=n, label=label, spec=spec, exit=code, text=out))
-    sys.stdout.buffer.write(assemble(results, a.budget, a.width, spiller()).encode("utf-8"))
+        results.append(dict(n=n, label=label, cmd=cmd, spec=spec, exit=code, text=out))
+    sys.stdout.buffer.write(assemble(results, a.budget, a.width, spiller(), nav_map=not a.no_map).encode("utf-8"))
 
 
 if __name__ == "__main__":

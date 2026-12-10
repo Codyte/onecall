@@ -15,32 +15,47 @@ Per-session counters live in the temp dir; `--summary SESSION_ID` prints them.
 """
 # ====================== BEGIN NAV INDEX ======================
 # NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-#   L44      94B  LABEL
-#   L45      86B  TOKEN
-#   L46      90B  MARK
-#   L47     229B  ACTION
-#   L51     233B  result_text
-#   L59     308B  pieces
-#   L66      82B  program
-#   L70     729B  follows
-#   L82      94B  SLICE
-#   L85     724B  depends
-#   L97     970B  siblings
-#   L120    2.8K  classify
-#   L169    133B  state_path
-#   L173    157B  load
-#   L181    1.9K  antigravity_recent_runs
-#   L228    885B  handle_antigravity
-#   L252    896B  main
-#   L275    877B  should_block
-#   L291    544B  pre
-#   L305    6.6K  selftest
+#   L47     399B  _SCRIPTS
+#   L57      84B  SPILL_PATH_RE
+#   L58      25B  READ_MAP_MIN_LINES
+#   L59      94B  LABEL
+#   L60      86B  TOKEN
+#   L61      90B  MARK
+#   L62     229B  ACTION
+#   L66     233B  result_text
+#   L74     308B  pieces
+#   L81      82B  program
+#   L85     729B  follows
+#   L97      94B  SLICE
+#   L100    724B  depends
+#   L112    970B  siblings
+#   L135    1.2K  _overflow_map
+#   L161    2.9K  classify
+#   L212    133B  state_path
+#   L216    157B  load
+#   L224    2.1K  antigravity_recent_runs
+#   L277    1.0K  _large_read_maps
+#   L301    970B  handle_antigravity
+#   L326    896B  main
+#   L349    877B  should_block
+#   L365    544B  pre
+#   L379    7.5K  selftest
 # ======================= END NAV INDEX =======================
 
 import json, os, re, sys, tempfile
 
+_SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
+if _SCRIPTS not in sys.path:
+    sys.path.insert(0, _SCRIPTS)
+try:
+    import navbridge
+except Exception:
+    navbridge = None
+
 CAP, NEAR, SMALL, STREAK = 30000, 25000, 2000, 3  # calibrated by scripts/calibrate.py
 AGY_CAP, AGY_NEAR = 10240, 9000  # Antigravity run_command hard cap (10 KiB) / near-cap
+SPILL_PATH_RE = re.compile(r"""([A-Za-z]:[\\/][^\s'"<>]+\.txt|/[^\s'"<>]+\.txt)""")
+READ_MAP_MIN_LINES = 400
 LABEL = re.compile(r"=== ?[\d.]+|\boc\.py\b")  # oc.py is a whole layer, never a single piece
 TOKEN = re.compile(r"[\w./\\:-]{6,}|\b\d{3,}\b")  # candidate paths, identifiers, ids
 MARK = re.compile(r"[/\\._]|\d")  # a candidate counts only with a path/identifier marker
@@ -117,7 +132,33 @@ def siblings(transcript, tool_use_id, tail=262144):
     return rid, len(by_rid.get(rid, ())) or 1
 
 
-def classify(state, cmd, out, batch=1, rid=None, prompt=None, size=None, cap=CAP, near=NEAR):
+def _overflow_map(state, cmd, out, spill_path=None, max_bytes=850):
+    """Build a compact navindex map for an overflowed shell call (<= max_bytes, never mutates disk)."""
+    if navbridge is None:
+        return ""
+    omap = ""
+    candidates = []
+    if spill_path and os.path.isfile(spill_path):
+        candidates.append(spill_path)
+    for m in SPILL_PATH_RE.findall(out or ""):
+        if os.path.isfile(m) and m not in candidates:
+            candidates.append(m)
+    hint = navbridge.guess_path_from_cmd(cmd)
+    for p in candidates:
+        _, omap = navbridge.outline_file(p, max_bytes=max_bytes, max_entries=20, min_lines=20, skip_if_headered=True)
+        if omap:
+            break
+    if not omap and hint and os.path.isfile(hint):
+        _, omap = navbridge.outline_file(hint, max_bytes=max_bytes, max_entries=20, min_lines=30, skip_if_headered=True)
+    if not omap and out:
+        omap = navbridge.outline_text(out, path_hint=hint, max_bytes=max_bytes, max_entries=20, skip_if_headered=True)
+    if not navbridge.navindex_present() and not state.get("twin_hinted"):
+        state["twin_hinted"] = True
+        return (omap + "\n" if omap else "") + navbridge.MISSING_HINT
+    return omap
+
+
+def classify(state, cmd, out, batch=1, rid=None, prompt=None, size=None, cap=CAP, near=NEAR, spill_path=None):
     """Update state in place; return a message or None.
 
     batch = shell calls seen in request rid; prompt = id of the user turn (a new one resets the
@@ -141,8 +182,10 @@ def classify(state, cmd, out, batch=1, rid=None, prompt=None, size=None, cap=CAP
     if size > cap:
         state["overflows"] = state.get("overflows", 0) + 1
         state["streak"] = 0
-        return (f"onecall: this result overflowed ({size:,} bytes > ~{cap:,}); output was truncated. "
+        base = (f"onecall: this result overflowed ({size:,} bytes > ~{cap:,}); output was truncated. "
                 f"Re-run as bounded pieces (sum under {near:,} B) or split into parallel calls instead of reading the saved file whole.")
+        omap = _overflow_map(state, cmd, out, spill_path=spill_path)
+        return f"{base}\n{omap}" if omap else base
     if size > near:
         state["near"] = state.get("near", 0) + 1
         state["streak"] = 0
@@ -179,10 +222,11 @@ def load(sid):
 
 
 def antigravity_recent_runs(transcript, after_step=-1, tail=524288):
-    """Extract (planner_step, prompt_step, [(cmd, out, size_override)]) for the latest Antigravity
-    PLANNER_RESPONSE with step_index > after_step that invoked run_command."""
+    """Extract (planner_step, prompt_step, runs, reads) for the latest Antigravity
+    PLANNER_RESPONSE with step_index > after_step.
+    runs: [(cmd, out, size_override)], reads: [(path, start_line)]."""
     if not transcript or not os.path.isfile(transcript):
-        return None, None, []
+        return None, None, [], []
     with open(transcript, "rb") as f:
         f.seek(max(0, os.path.getsize(transcript) - tail))
         raw = f.read().decode("utf-8", "replace").splitlines()
@@ -202,7 +246,7 @@ def antigravity_recent_runs(transcript, after_step=-1, tail=524288):
             if (e.get("step_index") or 0) > after_step:
                 last_idx = i
     if last_idx is None:
-        return None, prompt, []
+        return None, prompt, [], []
     planner = entries[last_idx]
     pstep = planner.get("step_index") or 0
     tcs = planner.get("tool_calls") or []
@@ -212,25 +256,54 @@ def antigravity_recent_runs(transcript, after_step=-1, tail=524288):
             break
         if e.get("type") == "GENERIC":
             generics.append(e)
-    runs = []
+    runs, reads = [], []
     for idx, tc in enumerate(tcs):
-        if tc.get("name") != "run_command":
+        name = tc.get("name")
+        args = tc.get("args") or {}
+        if name == "run_command":
+            cmd = args.get("CommandLine") or ""
+            g = generics[idx] if idx < len(generics) else {}
+            out = g.get("content") if isinstance(g.get("content"), str) else ""
+            truncated = bool(g.get("truncated_fields")) or ".system_generated/steps/" in out
+            sz = max(len(out.encode("utf-8", "replace")), AGY_CAP + 1) if truncated else None
+            runs.append((cmd, out, sz))
+        elif name == "read_file":
+            rpath = args.get("Path") or ""
+            if rpath:
+                reads.append((rpath, args.get("StartLine")))
+    return pstep, prompt, runs, reads
+
+
+def _large_read_maps(state, reads, max_bytes=850):
+    """Return compact navindex maps for large unindexed files opened from line 1 (once per file/session)."""
+    if navbridge is None or not reads:
+        return []
+    seen = state.setdefault("mapped_reads", [])
+    msgs = []
+    for rpath, start_line in reads:
+        if start_line is not None and int(start_line) > 1:
             continue
-        cmd = (tc.get("args") or {}).get("CommandLine") or ""
-        g = generics[idx] if idx < len(generics) else {}
-        out = g.get("content") if isinstance(g.get("content"), str) else ""
-        truncated = bool(g.get("truncated_fields")) or ".system_generated/steps/" in out
-        sz = max(len(out.encode("utf-8", "replace")), AGY_CAP + 1) if truncated else None
-        runs.append((cmd, out, sz))
-    return pstep, prompt, runs
+        norm = os.path.normcase(os.path.abspath(rpath))
+        if norm in seen or not os.path.isfile(rpath):
+            continue
+        n_lines, omap = navbridge.outline_file(rpath, max_bytes=max_bytes, max_entries=20,
+                                               min_lines=READ_MAP_MIN_LINES, skip_if_headered=True)
+        if not omap:
+            continue
+        seen.append(norm)
+        if len(seen) > 50:
+            del seen[:-50]
+        msgs.append(f"onecall+navindex: {os.path.basename(rpath)} ({n_lines} lines, no NAV INDEX header). "
+                    f"Jump directly with read_file(StartLine, EndLine):\n{omap}")
+    return msgs
 
 
 def handle_antigravity(ev):
-    """Antigravity PostInvocation hook: inspect latest run_command steps from transcriptPath."""
+    """Antigravity PostInvocation hook: inspect latest run_command and read_file steps from transcriptPath."""
     sid = ev.get("conversationId") or "antigravity"
     state = load(sid)
-    pstep, prompt, runs = antigravity_recent_runs(ev.get("transcriptPath"), state.get("agy_step", -1))
-    if pstep is None or not runs:
+    pstep, prompt, runs, reads = antigravity_recent_runs(ev.get("transcriptPath"), state.get("agy_step", -1))
+    if pstep is None or (not runs and not reads):
         print("{}")
         return
     msgs = []
@@ -240,6 +313,7 @@ def handle_antigravity(ev):
                      size=sz, cap=AGY_CAP, near=AGY_NEAR)
         if m:
             msgs.append(m)
+    msgs.extend(_large_read_maps(state, reads))
     state["agy_step"] = pstep
     with open(state_path(sid), "w", encoding="utf-8") as f:
         json.dump(state, f)
@@ -378,13 +452,27 @@ def selftest():
     ]
     with tf.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8") as f:
         f.write("\n".join(json.dumps(r) for r in agy_rows))
-    pstep, pr, runs = antigravity_recent_runs(f.name, after_step=-1)
+    pstep, pr, runs, reads = antigravity_recent_runs(f.name, after_step=-1)
     assert pstep == 2 and pr == 1 and len(runs) == 1 and runs[0][0] == "cat huge.txt" and runs[0][2] == AGY_CAP + 1
+    assert reads == [("a.py", None)]
     assert antigravity_recent_runs(f.name, after_step=2)[0] is None
     as_ = {}
     assert "overflowed" in classify(as_, runs[0][0], runs[0][1], size=runs[0][2], cap=AGY_CAP, near=AGY_NEAR)
     assert "close to" in classify(as_, "ls", "x" * 9500, cap=AGY_CAP, near=AGY_NEAR)
     os.remove(f.name)
+    # overflow with spilled code file + large unindexed read_file map injection
+    with tf.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as pf:
+        pf.write("\n".join(f"def fn_{k}():\n    return {k}\n" for k in range(250)))
+        py_tmp = pf.name
+    if navbridge and navbridge.navindex_present():
+        ov = classify({}, f"cat {py_tmp}", f"full output at {py_tmp}", size=AGY_CAP + 50, cap=AGY_CAP, near=AGY_NEAR, spill_path=py_tmp)
+        assert "[navindex map" in ov and "fn_0" in ov, ov
+        st_r = {}
+        rm = _large_read_maps(st_r, [(py_tmp, None)])
+        assert len(rm) == 1 and "onecall+navindex:" in rm[0] and "fn_0" in rm[0], rm
+        assert _large_read_maps(st_r, [(py_tmp, None)]) == []  # once per file per session
+        assert _large_read_maps({}, [(py_tmp, 50)]) == []      # sliced read skipped
+    os.remove(py_tmp)
     print("selftest ok")
 
 

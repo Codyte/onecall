@@ -16,18 +16,20 @@ home dir; rerunning after the skill folder moved repairs the stored path. `--che
 """
 # ====================== BEGIN NAV INDEX ======================
 # NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-#   L35      28B  MATCHER
-#   L36      59B  SKILL_DIR
-#   L37      43B  HOOK
-#   L38      42B  COMMAND
-#   L41     102B  ours
-#   L45     704B  wire
-#   L58     374B  wire_antigravity
-#   L69     920B  ensure_skill_link
-#   L96     507B  _apply_json
-#   L112    1.4K  init_hosts
-#   L141   1021B  main
-#   L166    1.0K  selftest
+#   L37      28B  MATCHER
+#   L38      59B  SKILL_DIR
+#   L39      43B  HOOK
+#   L40      40B  COMMAND
+#   L41      59B  NAVINDEX_REPO
+#   L44     102B  ours
+#   L48     704B  wire
+#   L61     374B  wire_antigravity
+#   L72     994B  ensure_skill_link
+#   L100    1.0K  ensure_navindex_twin
+#   L124    507B  _apply_json
+#   L140    1.4K  init_hosts
+#   L169    1.6K  main
+#   L205    1.0K  selftest
 # ======================= END NAV INDEX =======================
 
 import json, os, pathlib, subprocess, sys
@@ -36,6 +38,7 @@ MATCHER = "Bash|PowerShell"
 SKILL_DIR = pathlib.Path(__file__).resolve().parent.parent
 HOOK = SKILL_DIR / "hooks" / "posttool.py"
 COMMAND = f'python "{HOOK.as_posix()}"'
+NAVINDEX_REPO = "https://github.com/Codyte/navindex.git"
 
 
 def ours(h):
@@ -66,12 +69,13 @@ def wire_antigravity(data):
     return "repaired" if had else "added"
 
 
-def ensure_skill_link(skills_dir, check=False):
-    """Ensure <skills_dir>/onecall points to SKILL_DIR (junction on Windows, symlink elsewhere)."""
-    target = skills_dir / "onecall"
+def ensure_skill_link(skills_dir, check=False, name="onecall", source_dir=None):
+    """Ensure <skills_dir>/<name> points to source_dir (junction on Windows, symlink elsewhere)."""
+    src = pathlib.Path(source_dir) if source_dir else SKILL_DIR
+    target = skills_dir / name
     if target.exists():
         try:
-            if target.resolve() == SKILL_DIR.resolve():
+            if target.resolve() == src.resolve():
                 return "ok"
         except OSError:
             pass
@@ -82,15 +86,39 @@ def ensure_skill_link(skills_dir, check=False):
     if os.name == "nt":
         r = subprocess.run(
             ["pwsh", "-NoProfile", "-Command",
-             f'New-Item -ItemType Junction -Path "{target}" -Target "{SKILL_DIR}" | Out-Null'],
+             f'New-Item -ItemType Junction -Path "{target}" -Target "{src}" | Out-Null'],
             capture_output=True, text=True
         )
         return "linked" if r.returncode == 0 else "link-failed"
     try:
-        os.symlink(SKILL_DIR, target, target_is_directory=True)
+        os.symlink(src, target, target_is_directory=True)
         return "linked"
     except OSError:
         return "link-failed"
+
+
+def ensure_navindex_twin(home=None, check=False):
+    """Ensure twin skill `navindex` exists under ~/.agents/skills/navindex (or sibling dir).
+    Returns (status, path): ok | cloned | missing | clone-failed."""
+    h = pathlib.Path(home) if home else pathlib.Path.home()
+    sibling = SKILL_DIR.parent / "navindex"
+    default_dst = h / ".agents" / "skills" / "navindex"
+    for cand in (sibling, default_dst, h / ".claude" / "skills" / "navindex"):
+        if (cand / "scripts" / "navindex.py").is_file():
+            return "ok", cand
+    if check:
+        return "missing", default_dst
+    default_dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        r = subprocess.run(
+            ["git", "clone", "--depth", "1", NAVINDEX_REPO, str(default_dst)],
+            capture_output=True, text=True, timeout=60
+        )
+        if r.returncode == 0 and (default_dst / "scripts" / "navindex.py").is_file():
+            return "cloned", default_dst
+    except Exception:
+        pass
+    return "clone-failed", default_dst
 
 
 def _apply_json(path, wirer, check=False):
@@ -140,6 +168,7 @@ def init_hosts(host="all", check=False, claude_settings=None, home=None):
 
 def main(args):
     check = "--check" in args
+    no_twin = "--no-twin" in args
     host = args[args.index("--host") + 1] if "--host" in args else "all"
     settings = args[args.index("--settings") + 1] if "--settings" in args else None
     if settings and "--host" not in args:
@@ -160,6 +189,16 @@ def main(args):
                 bad = True
         else:
             print(f"onecall [{name}]: hook={st}, skill={lnk} ({path})")
+    if not no_twin and not settings:
+        tst, tpath = ensure_navindex_twin(check=check)
+        if tst in ("ok", "cloned"):
+            h = pathlib.Path.home()
+            for host_dir in (h / ".claude" / "skills", h / ".codex" / "skills"):
+                if host_dir.parent.exists():
+                    ensure_skill_link(host_dir, check=check, name="navindex", source_dir=tpath)
+            print(f"onecall [twin:navindex]: {tst} ({tpath})")
+        else:
+            print(f"onecall [twin:navindex]: {tst} — install manually: git clone {NAVINDEX_REPO} \"{tpath}\"")
     return 1 if bad else 0
 
 

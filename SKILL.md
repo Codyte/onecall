@@ -11,25 +11,49 @@ description: >-
 
 <!-- ====================== BEGIN NAV INDEX ====================== -->
 <!-- NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex) -->
-<!--   L24     527B  onecall — one call per dependency layer -->
-<!--   L34     825B  Why -->
-<!--   L53     3.8K  The method -->
-<!--   L101    894B  oc.py: the default runner -->
-<!--   L120    1.1K  A refused call is the most expensive call -->
-<!--   L137    1.9K  The cap -->
-<!--   L166    3.1K  Tools -->
-<!--   L204    389B  What this does not change -->
+<!--   L25     554B  onecall — one call per dependency layer -->
+<!--   L35     1.4K  Twin skill: navindex -->
+<!--   L58     825B  Why -->
+<!--   L77     3.8K  The method -->
+<!--   L125    1.0K  oc.py: the default runner -->
+<!--   L146    1.1K  A refused call is the most expensive call -->
+<!--   L163    1.9K  The cap -->
+<!--   L192    3.6K  Tools -->
+<!--   L235    389B  What this does not change -->
 <!-- ======================= END NAV INDEX ======================= -->
 
 # onecall — one call per dependency layer
 
 **Invoked with `init` (`/onecall init`)?** Run `python ~/.agents/skills/onecall/scripts/install.py`
 (or `--check` for read-only) to configure `onecall` across all detected agent hosts on this machine
-(Claude Code `PostToolUse`, Antigravity `PostInvocation` in `~/.gemini/config/hooks.json`, and
-skill junctions for Claude/Codex).
+(Claude Code `PostToolUse`, Antigravity `PostInvocation` in `~/.gemini/config/hooks.json`, skill
+junctions for Claude/Codex, and its twin skill `navindex`).
 
 **Invoked with a question?** Before the first call, write the list of pieces and their layers,
 then make one labelled call per layer (§ The method).
+
+## Twin skill: navindex
+
+`onecall` and [Codyte/navindex](https://github.com/Codyte/navindex.git) work as **twin skills**:
+`onecall` bounds round-trips and shell bytes; `navindex` supplies exact line maps so big outputs
+and unindexed files never cost an extra discovery turn.
+
+- **Automatic in-memory bridge (`scripts/navbridge.py`) — zero disk mutation:**
+  - **`oc.py` on cut/spilled pieces:** when a piece overflows its byte share, `oc.py` runs
+    `navindex.outline()` in memory and prints a compact `[navindex map ...]` (≤ 900 B) right above
+    the preview with exact line numbers of the spilled `full:` file — jump straight to `read_file`
+    with `StartLine`/`EndLine` in 1 round-trip.
+  - **`hooks/posttool.py` on shell overflow:** reads the spilled file (or target file) and appends
+    the compact line map directly to the overflow nudge.
+  - **`hooks/posttool.py` on large unindexed `read_file` (Antigravity):** when a file > 400 lines
+    without a `BEGIN NAV INDEX` header is opened from line 1, injects its symbol map once per
+    session to prevent blind multi-slice walks.
+- **If `navindex` is missing on this machine:** `install.py` clones it automatically into
+  `~/.agents/skills/navindex` (unless `--no-twin`). If an agent sees `navindex twin missing`, run:
+  ```
+  git clone https://github.com/Codyte/navindex.git "$HOME/.agents/skills/navindex"
+  ```
+  Reuse `~/.agents/skills/navindex` if present; never clone a duplicate copy per host.
 
 ## Why
 
@@ -112,10 +136,12 @@ EOF
   instead of stdin (use it where a heredoc is refused; write the file with Write).
 - `--budget 25000` (bytes of the whole result; auto-defaults to `9000` inside Antigravity via
   `ANTIGRAVITY_*` env vars, overridable with `OC_BUDGET`), `--width 240` (longer lines cut, marked
-  `…[+N]`), `--shell pwsh`, `--timeout 60`. Pieces run in sequence, stderr merged, exit kept.
-- Prints `=== N label · exit E · shown/total B ===`. A cut piece keeps head and last lines; its
-  full output is at the `full:` path in that line: `Read` it with offset/limit in the next layer.
-- `--selftest` checks the allocator.
+  `…[+N]`), `--shell pwsh`, `--timeout 60`, `--no-map` (disable inline `navindex` map on cuts).
+  Pieces run in sequence, stderr merged, exit kept.
+- Prints `=== N label · exit E · shown/total B ===`. A cut piece keeps head, last lines, and an
+  inline `[navindex map ...]` (code, Markdown, `git diff`, `grep`, JSON, sections) pointing to
+  exact lines in the `full:` spill file: `Read` that range in the next layer.
+- `--selftest` checks the allocator and inline map budget.
 
 ## A refused call is the most expensive call
 
@@ -165,15 +191,20 @@ Near misses (≥20k) were the same shapes: `cat` of whole CLAUDE.md/SKILL.md/sou
 
 ## Tools
 
-- **Init** `python scripts/install.py [--check] [--host all|claude|antigravity|codex]`: idempotently
-  wires `hooks/posttool.py` for every installed agent on the machine — Claude Code (`PostToolUse`
-  in `~/.claude/settings.json`), Antigravity (`PostInvocation` in `~/.gemini/config/hooks.json`,
-  with the 10 KiB / 9 KB cap), and skill junctions for Claude/Codex.
+- **Init** `python scripts/install.py [--check] [--no-twin] [--host all|claude|antigravity|codex]`:
+  idempotently wires `hooks/posttool.py` for every installed agent on the machine — Claude Code
+  (`PostToolUse` in `~/.claude/settings.json`), Antigravity (`PostInvocation` in
+  `~/.gemini/config/hooks.json`, with the 10 KiB / 9 KB cap), skill junctions for Claude/Codex, and
+  ensures its twin skill `navindex` is cloned at `~/.agents/skills/navindex`.
+- **Bridge** `scripts/navbridge.py`: soft-imports `navindex.py` for pure in-memory outlining (with
+  a minimal built-in fallback for diff/grep/headings if `navindex` is absent). `--selftest` verifies
+  both paths.
 - **Hook** `hooks/posttool.py` (`PostToolUse` on Claude Code, `PostInvocation` on Antigravity): silent on normal calls. Speaks
-  one line on overflow, on a result over 25k, or after 3 small single-piece calls in a row
-  that did not depend on each other (no retry, no token reused from the previous output, no
-  action like a commit or build, same user turn, not parallel siblings). Replayed over 11k past
-  calls that fires 0.5 times per 100 calls, median 0 per session.
+  one line on overflow (plus an inline `navindex` map of the spilled output), on a result over 25k
+  (9k in Antigravity), on a large (> 400 lines) unindexed `read_file` opened from line 1, or after 3
+  small single-piece calls in a row that did not depend on each other (no retry, no token reused
+  from the previous output, no action like a commit or build, same user turn, not parallel siblings).
+  Replayed over 11k past calls that fires 0.5 times per 100 calls, median 0 per session.
   `python hooks/posttool.py --summary <session_id>` prints the session counters.
 - **Calibrate** `python scripts/calibrate.py [--sample N]`: replays the hook over past
   transcripts for a grid of `SMALL`/`STREAK` and prints nudges per session; `--sample` shows
