@@ -12,26 +12,27 @@ and exposes `MISSING_HINT` so the agent knows how to install the twin skill from
 """
 # ====================== BEGIN NAV INDEX ======================
 # NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-#   L40      57B  NAVINDEX_REPO
-#   L41     105B  MISSING_HINT
-#   L42      73B  MAX_SCAN_BYTES
-#   L44      77B  _MOD_CACHE
-#   L45      18B  _NAV_PATH
-#   L47     130B  _EXT_RE
-#   L48      51B  _DIFF_RE
-#   L49      68B  _GREP_RE
-#   L50      64B  _HEAD_RE
-#   L51     115B  _READER_CMDS
-#   L54     749B  find_navindex_script
-#   L71     664B  load_navindex
-#   L91      65B  navindex_present
-#   L95     294B  has_nav_header
-#   L105    326B  _is_reader_segment
-#   L116    783B  guess_path_from_cmd
-#   L138    1.4K  _fallback_outline
-#   L183    658B  outline_text
-#   L200    1.1K  outline_file
-#   L228    1.9K  selftest
+#   L41      57B  NAVINDEX_REPO
+#   L42     105B  MISSING_HINT
+#   L43      73B  MAX_SCAN_BYTES
+#   L45      77B  _MOD_CACHE
+#   L46      18B  _NAV_PATH
+#   L48     130B  _EXT_RE
+#   L49      51B  _DIFF_RE
+#   L50      68B  _GREP_RE
+#   L51      64B  _HEAD_RE
+#   L52     115B  _READER_CMDS
+#   L55     749B  find_navindex_script
+#   L72     664B  load_navindex
+#   L92      65B  navindex_present
+#   L96     294B  has_nav_header
+#   L106    326B  _is_reader_segment
+#   L117    783B  guess_path_from_cmd
+#   L139    1.4K  _fallback_outline
+#   L184    658B  outline_text
+#   L201    1.1K  outline_file
+#   L229    577B  slice_file
+#   L246    2.3K  selftest
 # ======================= END NAV INDEX =======================
 
 
@@ -225,6 +226,23 @@ def outline_file(path, max_bytes=900, max_entries=20, min_lines=400, skip_if_hea
                                  max_entries=max_entries, skip_if_headered=skip_if_headered)
 
 
+def slice_file(path, sym_names, max_bytes=9000):
+    """Extract exact symbol line ranges in-memory via navindex twin (0 subprocess)."""
+    if not path or not sym_names:
+        return ""
+    mod = load_navindex()
+    if mod is None or not hasattr(mod, "slice_symbols"):
+        return ""
+    if isinstance(sym_names, str):
+        sym_names = [s.strip() for s in sym_names.split(",") if s.strip()]
+    try:
+        return mod.slice_symbols(path, sym_names, max_bytes=max_bytes) or ""
+    except SystemExit as e:
+        return str(e)
+    except Exception:
+        return ""
+
+
 def selftest():
     import tempfile as tf
     assert guess_path_from_cmd("cat src/app.py") == "src/app.py"
@@ -256,6 +274,15 @@ def selftest():
             assert nl >= 70 and (not navindex_present() or "fn_0" in om), (enc, nl, om)
         finally:
             os.remove(tp)
+    if navindex_present():
+        with tf.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as sf:
+            sf.write("def alpha():\n    return 1\n\ndef beta():\n    return 2\n")
+            sp = sf.name
+        try:
+            sl = slice_file(sp, ["beta"])
+            assert "def beta" in sl and "return 2" in sl and "alpha" not in sl, sl
+        finally:
+            os.remove(sp)
     print(f"navbridge selftest ok (navindex_present={navindex_present()})")
 
 

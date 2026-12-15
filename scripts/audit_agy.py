@@ -27,9 +27,9 @@ Reads `<brain>/<conv-id>/.system_generated/logs/transcript_full.jsonl` (falls ba
 #   L78     168B  parse_ts
 #   L87     312B  shell_pieces
 #   L96     1.5K  load_conversations
-#   L135     12K  audit
-#   L431    2.4K  print_report
-#   L455    813B  main
+#   L135     14K  audit
+#   L477    2.5K  print_report
+#   L501    813B  main
 # ======================= END NAV INDEX =======================
 
 import argparse, glob, json, os, re, sys
@@ -151,12 +151,33 @@ def audit(brain_dir, since="", top_n=10):
     meta_only_turns = meta_only_tok = 0
 
     sh_total = sh_labelled = sh_multi = sh_ocpy = sh_single_look = sh_andand = 0
-    sh_overflows = sh_nearmiss = sh_nonzero = sh_sleep = 0
+    sh_overflows = oc_overflows = raw_overflows = sh_nearmiss = sh_nonzero = sh_sleep = 0
     sh_sizes = []
 
     rf_total = rf_dup = rf_navi = rf_blind_walks = rf_onecall_skill = 0
-    twin_navindex_maps = 0
+    twin_navindex_maps = missed_navi_opportunities = 0
     rf_bytes = []
+    navi_cache = {}
+    tok_dir_cache = {}
+
+    def dir_has_navi(d):
+        if not d or d.startswith(("\\\\", "//")):
+            return False
+        if d not in navi_cache:
+            navi_cache[d] = os.path.isfile(os.path.join(d, "__navi__.md"))
+        return navi_cache[d]
+
+    def resolve_tok_dir(tok):
+        if tok in tok_dir_cache:
+            return tok_dir_cache[tok]
+        res = None
+        if ("/" in tok or "\\" in tok) and not tok.startswith(("\\\\", "//", "-")) and "://" not in tok:
+            if os.path.isdir(tok):
+                res = os.path.normcase(os.path.abspath(tok))
+            elif os.path.isfile(tok):
+                res = os.path.normcase(os.path.dirname(os.path.abspath(tok)))
+        tok_dir_cache[tok] = res
+        return res
 
     sub_models = Counter()
     sub_ws = Counter()
@@ -192,6 +213,8 @@ def audit(brain_dir, since="", top_n=10):
         s_models = Counter()
         s_read_seen = set()
         s_slices = defaultdict(list)
+        s_navi_dirs = set()
+        s_dir_touches = Counter()
         s_boot = False
         for ev in evs:
             if ev.get("type") == "SYSTEM_MESSAGE":
@@ -298,7 +321,8 @@ def audit(brain_dir, since="", top_n=10):
                     cmd = unquote(args.get("CommandLine", ""))
                     if "load_handoff.py" in cmd and "--boot" in cmd:
                         s_boot = True
-                    if "oc.py" in cmd:
+                    is_oc = "oc.py" in cmd
+                    if is_oc:
                         sh_ocpy += 1
                     if LABEL_RE.search(cmd):
                         sh_labelled += 1
@@ -312,8 +336,17 @@ def audit(brain_dir, since="", top_n=10):
                         sh_sleep += 1
                     if rb >= 10000 or TRUNC_RE.search(rc):
                         sh_overflows += 1
+                        if is_oc:
+                            oc_overflows += 1
+                        else:
+                            raw_overflows += 1
                     elif rb >= 8500:
                         sh_nearmiss += 1
+                    if re.search(r"(?:^|[;\s|&])(?:rg|grep|select-string|sls)\b", cmd, re.I):
+                        for tok in re.findall(r"""(?:[A-Za-z]:[\\/][^\s'"`|;&><]+|[\w./\\-]+)""", cmd):
+                            d_tok = resolve_tok_dir(tok)
+                            if d_tok:
+                                s_dir_touches[d_tok] += 1
                     m_ec = EXIT_CODE_RE.search(rc)
                     if m_ec and m_ec.group(1) != "0":
                         sh_nonzero += 1
@@ -323,13 +356,20 @@ def audit(brain_dir, since="", top_n=10):
                 elif tn == "read_file":
                     rf_total += 1
                     rf_bytes.append(rb)
-                    fp = unquote(args.get("Path", "")).strip().lower().replace("\\", "/")
+                    fp_raw = unquote(args.get("Path", "")).strip()
+                    fp = fp_raw.lower().replace("\\", "/")
                     sl = unquote(args.get("StartLine", ""))
                     el = unquote(args.get("EndLine", ""))
                     key = (fp, sl, el)
                     if key in s_read_seen:
                         rf_dup += 1
                     s_read_seen.add(key)
+                    if fp_raw:
+                        d_norm = os.path.normcase(os.path.dirname(os.path.abspath(fp_raw)))
+                        if os.path.basename(fp_raw).lower() == "__navi__.md":
+                            s_navi_dirs.add(d_norm)
+                        else:
+                            s_dir_touches[d_norm] += 1
                     if "__navi__.md" in fp:
                         rf_navi += 1
                     if "onecall/skill.md" in fp:
@@ -366,6 +406,10 @@ def audit(brain_dir, since="", top_n=10):
             small = [t for t, s, e in sls if (e - s + 1) <= 250]
             if len(set(small)) >= 3:
                 rf_blind_walks += 1
+
+        for d_norm, cnt in s_dir_touches.items():
+            if cnt >= 3 and d_norm not in s_navi_dirs and dir_has_navi(d_norm):
+                missed_navi_opportunities += 1
 
         role_stats[role]["sessions"] += 1
         role_peaks[role].append(s_peak)
@@ -406,6 +450,7 @@ def audit(brain_dir, since="", top_n=10):
         batched_pct=round(100.0 * (sh_labelled + sh_multi) / max(1, sh_total), 1),
         ocpy_pct=round(100.0 * sh_ocpy / max(1, sh_total), 1),
         sh_total=sh_total, sh_overflows=sh_overflows,
+        oc_overflows=oc_overflows, raw_overflows=raw_overflows,
         sh_overflow_pct=round(100.0 * sh_overflows / max(1, sh_total), 1),
         sh_nearmiss=sh_nearmiss, sh_single_look=sh_single_look, sh_andand=sh_andand,
         sh_nonzero=sh_nonzero, sh_sleep=sh_sleep,
@@ -413,6 +458,7 @@ def audit(brain_dir, since="", top_n=10):
         rf_total=rf_total, rf_mb=round(sum(rf_bytes) / 1e6, 2), rf_dup=rf_dup,
         rf_navi=rf_navi, rf_blind_walks=rf_blind_walks, rf_onecall_skill=rf_onecall_skill,
         twin_navindex_maps=twin_navindex_maps,
+        missed_navi_opportunities=missed_navi_opportunities,
         meta_only_turns=meta_only_turns, meta_only_m=round(meta_only_tok / 1e6, 2),
         sub_tot=sub_tot, sub_flash_pct=round(100.0 * sub_models["flash"] / max(1, sub_tot), 1),
         sub_models=dict(sub_models), sub_ws=dict(sub_ws),
@@ -438,8 +484,8 @@ def print_report(r):
     busts = " | ".join(f"{k}:{v['n']}({v['unc_m']}M)" for k, v in r["cache_busts"].items())
     print(f"Busts   : {busts or 'none'}")
     print("\n--- Behavioral Scorecard ---")
-    print(f"Shell   : {r['sh_total']} calls | batched {r['batched_pct']}% | oc.py {r['ocpy_pct']}% | ovfl {r['sh_overflows']} ({r['sh_overflow_pct']}%) | &&={r['sh_andand']} | sleep={r['sh_sleep']}")
-    print(f"Reads   : {r['rf_total']} calls ({r['rf_mb']} MB) | dup={r['rf_dup']} | __navi__={r['rf_navi']} | blind_walks={r['rf_blind_walks']} | onecall/SKILL={r['rf_onecall_skill']}")
+    print(f"Shell   : {r['sh_total']} calls | batched {r['batched_pct']}% | oc.py {r['ocpy_pct']}% | ovfl {r['sh_overflows']} (raw={r['raw_overflows']}, oc={r['oc_overflows']}, {r['sh_overflow_pct']}%) | &&={r['sh_andand']} | sleep={r['sh_sleep']}")
+    print(f"Reads   : {r['rf_total']} calls ({r['rf_mb']} MB) | dup={r['rf_dup']} | __navi__={r['rf_navi']} | blind_walks={r['rf_blind_walks']} | missed_navi={r['missed_navi_opportunities']} | onecall/SKILL={r['rf_onecall_skill']}")
     print(f"Twin navindex maps injected: {r['twin_navindex_maps']}")
     print(f"Turns   : parallel(2+)={r['parallel_pct']}% | meta_only={r['meta_only_turns']} ({r['meta_only_m']} M tok) | waste_post_err={r['waste_pct']}% ({r['waste_m']} M)")
     print(f"Agents  : {r['sub_tot']} spawns | flash={r['sub_flash_pct']}% | models={r['sub_models']} | ws={r['sub_ws']}")

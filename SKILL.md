@@ -15,11 +15,11 @@ description: >-
 <!--   L35     1.4K  Twin skill: navindex -->
 <!--   L58     825B  Why -->
 <!--   L77     3.8K  The method -->
-<!--   L125    1.0K  oc.py: the default runner -->
-<!--   L146    1.1K  A refused call is the most expensive call -->
-<!--   L163    1.9K  The cap -->
-<!--   L192    3.6K  Tools -->
-<!--   L235    389B  What this does not change -->
+<!--   L125    1.5K  oc.py: the default runner -->
+<!--   L150    1.1K  A refused call is the most expensive call -->
+<!--   L167    1.9K  The cap -->
+<!--   L196    3.7K  Tools -->
+<!--   L239    389B  What this does not change -->
 <!-- ======================= END NAV INDEX ======================= -->
 
 # onecall — one call per dependency layer
@@ -132,16 +132,20 @@ hooks :: grep -n 'def ' hooks/posttool.py
 ls
 EOF
 ```
-- One piece per line, `label :: command`; `?` = speculative (gets only the leftover). `-f FILE`
-  instead of stdin (use it where a heredoc is refused; write the file with Write).
+- One piece per line, `label :: command`; `?` = speculative (gets only the leftover).
+  - `-c "piece"` / `--cmd "piece"` (repeatable): pass inline pieces without stdin or temp `-f` files.
+  - `-f FILE` instead of stdin; `--cwd DIR` (and `@cwd DIR` lines between pieces) set working directory.
+  - Inline twin directives (0 subprocess): `@nav <path>` (symbol outline) and `@slice <path> <sym1,sym2>`.
 - `--budget 25000` (bytes of the whole result; auto-defaults to `9000` inside Antigravity via
   `ANTIGRAVITY_*` env vars, overridable with `OC_BUDGET`), `--width 240` (longer lines cut, marked
-  `…[+N]`), `--shell pwsh`, `--timeout 60`, `--no-map` (disable inline `navindex` map on cuts).
-  Pieces run in sequence, stderr merged, exit kept.
+  `…[+N]`), `--shell bash|pwsh` (auto-defaults to `pwsh` on Windows under Antigravity/`PSModulePath`),
+  `--timeout 60`, `--no-map` (disable inline `navindex` map on cuts), `--keep-ansi` (ANSI is stripped
+  by default), `--no-dedup` (collapses >= 5 identical consecutive lines by default). Pieces run in
+  sequence, stderr merged, exit kept (non-zero exits keep up to 15 tail lines / 40% share on cuts).
 - Prints `=== N label · exit E · shown/total B ===`. A cut piece keeps head, last lines, and an
-  inline `[navindex map ...]` (code, Markdown, `git diff`, `grep`, JSON, sections) pointing to
-  exact lines in the `full:` spill file: `Read` that range in the next layer.
-- `--selftest` checks the allocator and inline map budget.
+  inline `[navindex map ... · shown L1-Lh, ...]` pointing to exact lines in the `full:` spill file
+  (extension preserved, `<tmp>/oc` auto-cleaned after 48h, skipped for sensitive `.env`/`env` dumps).
+- `--selftest` checks the allocator, directives, security guard, and inline map budget.
 
 ## A refused call is the most expensive call
 
@@ -191,11 +195,11 @@ Near misses (≥20k) were the same shapes: `cat` of whole CLAUDE.md/SKILL.md/sou
 
 ## Tools
 
-- **Init** `python scripts/install.py [--check] [--no-twin] [--host all|claude|antigravity|codex]`:
+- **Init** `python scripts/install.py [--check] [--doctor] [--no-twin] [--host all|claude|antigravity|codex]`:
   idempotently wires `hooks/posttool.py` for every installed agent on the machine — Claude Code
-  (`PostToolUse` in `~/.claude/settings.json`), Antigravity (`PostInvocation` in
+  (`PostToolUse` `Bash|PowerShell|Read` in `~/.claude/settings.json`), Antigravity (`PostInvocation` in
   `~/.gemini/config/hooks.json`, with the 10 KiB / 9 KB cap), skill junctions for Claude/Codex, and
-  ensures its twin skill `navindex` is cloned at `~/.agents/skills/navindex`.
+  ensures its twin skill `navindex` is cloned at `~/.agents/skills/navindex`. `--doctor` runs `--check` plus all 4 selftests.
 - **Bridge** `scripts/navbridge.py`: soft-imports `navindex.py` for pure in-memory outlining (with
   a minimal built-in fallback for diff/grep/headings if `navindex` is absent). `--selftest` verifies
   both paths.

@@ -15,39 +15,42 @@ Per-session counters live in the temp dir; `--summary SESSION_ID` prints them.
 """
 # ====================== BEGIN NAV INDEX ======================
 # NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-#   L52     399B  _SCRIPTS
-#   L62      84B  SPILL_PATH_RE
-#   L63      25B  READ_MAP_MIN_LINES
-#   L64      94B  LABEL
-#   L65      86B  TOKEN
-#   L66      90B  MARK
-#   L67     229B  ACTION
-#   L71     233B  result_text
-#   L79     308B  pieces
-#   L86      82B  program
-#   L90     729B  follows
-#   L102     94B  SLICE
-#   L105    724B  depends
-#   L117    970B  siblings
-#   L140    291B  _navi_hint
-#   L148    266B  _cmd_navi_hint
-#   L159    1.2K  _overflow_map
-#   L185    3.0K  classify
-#   L238    133B  state_path
-#   L242    157B  load
-#   L250     70B  _AGY_META_TOOLS
-#   L253    1.6K  _pair_tool_calls
-#   L294    2.8K  antigravity_recent_runs
-#   L362    1.7K  _large_read_maps
-#   L405   1005B  handle_antigravity
-#   L430    351B  _handle_claude_read
-#   L440    1.3K  main
-#   L473    877B  should_block
-#   L489    544B  pre
-#   L503    9.8K  selftest
+#   L55     399B  _SCRIPTS
+#   L65      84B  SPILL_PATH_RE
+#   L66      25B  READ_MAP_MIN_LINES
+#   L67      94B  LABEL
+#   L68      86B  TOKEN
+#   L69      90B  MARK
+#   L70     312B  ACTION
+#   L78     233B  result_text
+#   L86     971B  _split_top_cmds
+#   L121    298B  pieces
+#   L128     82B  program
+#   L132    742B  follows
+#   L144    201B  SLICE
+#   L151    724B  depends
+#   L163    970B  siblings
+#   L186    291B  _navi_hint
+#   L194    351B  _cmd_navi_hint
+#   L207    1.2K  _overflow_map
+#   L233    3.0K  classify
+#   L286    133B  state_path
+#   L290    157B  load
+#   L298    603B  save
+#   L313     70B  _AGY_META_TOOLS
+#   L316    1.6K  _pair_tool_calls
+#   L357    2.8K  antigravity_recent_runs
+#   L425    1.7K  _large_read_maps
+#   L468    938B  handle_antigravity
+#   L492    445B  _rtk_grep_nudge
+#   L503    351B  _handle_claude_read
+#   L513    1.3K  main
+#   L548    877B  should_block
+#   L564    544B  pre
+#   L578     11K  selftest
 # ======================= END NAV INDEX =======================
 
-import json, os, re, sys, tempfile
+import json, os, re, sys, tempfile, time
 
 _SCRIPTS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts")
 if _SCRIPTS not in sys.path:
@@ -64,8 +67,12 @@ READ_MAP_MIN_LINES = 400
 LABEL = re.compile(r"=== ?[\d.]+|\boc\.py\b")  # oc.py is a whole layer, never a single piece
 TOKEN = re.compile(r"[\w./\\:-]{6,}|\b\d{3,}\b")  # candidate paths, identifiers, ids
 MARK = re.compile(r"[/\\._]|\d")  # a candidate counts only with a path/identifier marker
-ACTION = re.compile(r"\b(git (commit|push|add|checkout|reset|stash)|sed -i|rebuild|build|install|Set-Content"
-                    r"|Out-File|Remove-Item|rm |mv |cp |taskkill|Stop-Process|\.write\(|open\([^)]*['\"][wa]['\"])")
+ACTION = re.compile(
+    r"\b(git (commit|push|add|checkout|reset|stash|merge|rebase)|sed -i|rebuild|build|install"
+    r"|Set-Content|Out-File|Remove-Item|New-Item|Copy-Item|Move-Item|Rename-Item"
+    r"|dotnet test|npm run|rm |mv |cp |taskkill|Stop-Process|\.write\(|open\([^)]*['\"][wa]['\"])",
+    re.I,
+)
 
 
 def result_text(resp):
@@ -76,10 +83,45 @@ def result_text(resp):
     return ""
 
 
+def _split_top_cmds(cmd):
+    """Split command on ;, &&, ||, newline outside single/double quotes."""
+    segs, buf = [], []
+    in_sq = in_dq = False
+    i, n = 0, len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if ch == "\\" and in_dq and i + 1 < n:
+            buf.append(cmd[i:i + 2])
+            i += 2
+            continue
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+            buf.append(ch)
+        elif ch == '"' and not in_sq:
+            in_dq = not in_dq
+            buf.append(ch)
+        elif not in_sq and not in_dq:
+            if ch in ";\n":
+                segs.append("".join(buf))
+                buf = []
+            elif cmd[i:i + 2] in ("&&", "||"):
+                segs.append("".join(buf))
+                buf = []
+                i += 2
+                continue
+            else:
+                buf.append(ch)
+        else:
+            buf.append(ch)
+        i += 1
+    segs.append("".join(buf))
+    return segs
+
+
 def pieces(cmd):
     """Top-level commands, not counting cd/echo/assignments; a heredoc body is one program."""
     cmd = re.split(r"<<-?\s*['\"]?\w+", cmd)[0]
-    return sum(1 for s in re.split(r";|&&|\|\||\n", cmd)
+    return sum(1 for s in _split_top_cmds(cmd)
                if s.strip() and not re.match(r"(cd|echo|set|export|\w+=)\b", s.strip()))
 
 
@@ -97,9 +139,13 @@ def follows(prev_cmd, prev_out, cmd):
     return depends(prev_cmd, prev_out, cmd)
 
 
-# numbers that locate a slice (sed -n '90,116p', offset/--line/-L N): the only numbers that can follow a line
-# number a previous output printed. Bounding flags (head -40, cut -c1-200, -A 3) are scaffolding, not slices.
-SLICE = re.compile(r"sed\s+-n\s+['\"]?(\d+)(?:,(\d+))?|(?:offset|--lines?|-L)[= ]\s*(\d+)")
+# numbers that locate a slice (sed -n '90,116p', offset/--line/-L N, Select-Object -Skip/-Index): the only numbers
+# that can follow a line number a previous output printed. Bounding flags (head -40, cut -c1-200, -A 3) do not count.
+SLICE = re.compile(
+    r"sed\s+-n\s+['\"]?(\d+)(?:,(\d+))?|(?:offset|--lines?|-L)[= ]\s*(\d+)"
+    r"|(?:Select-Object|select)\b[^|;\n]*?(?:-Skip\s+(\d+)|-Index\s+(\d+)(?:\.\.(\d+))?)",
+    re.I,
+)
 
 
 def depends(prev_cmd, prev_out, cmd):
@@ -149,6 +195,8 @@ def _cmd_navi_hint(cmd):
     if not cmd:
         return ""
     for tok in re.findall(r"""(?:[A-Za-z]:[\\/][^\s'"`|;&><]+|[\w./\\-]+)""", cmd):
+        if tok.startswith(("\\\\", "//", "-")) or "://" in tok:
+            continue
         if os.path.exists(tok):
             h = _navi_hint(tok)
             if h:
@@ -245,6 +293,21 @@ def load(sid):
             return json.load(f)
     except Exception:
         return {}
+
+
+def save(sid, state, max_age_days=7):
+    """Write session state and opportunistically purge stale onecall-*.json files older than 7 days."""
+    with open(state_path(sid), "w", encoding="utf-8") as f:
+        json.dump(state, f)
+    cutoff = time.time() - max_age_days * 86400
+    try:
+        with os.scandir(tempfile.gettempdir()) as it:
+            for ent in it:
+                if (ent.name.startswith("onecall-") and ent.name.endswith(".json")
+                        and ent.is_file() and ent.stat().st_mtime < cutoff):
+                    os.remove(ent.path)
+    except OSError:
+        pass
 
 
 _AGY_META_TOOLS = {"update_focus", "update_steps", "task_boundary"}
@@ -419,12 +482,22 @@ def handle_antigravity(ev):
             msgs.append(m)
     msgs.extend(_large_read_maps(state, reads))
     state["agy_step"] = pstep
-    with open(state_path(sid), "w", encoding="utf-8") as f:
-        json.dump(state, f)
+    save(sid, state)
     if msgs:
         print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": "\n".join(msgs)}}]}))
     else:
         print("{}")
+
+
+def _rtk_grep_nudge(cmd, out):
+    """Claude Code only: warn when `grep` with `"` returns empty (RTK drops double quotes)."""
+    if not cmd or len((out or "").strip()) > 0 or '"' not in cmd:
+        return None
+    if "/usr/bin/grep" in cmd:
+        return None
+    if re.search(r"(?:^|[;\s|&])grep\b", cmd):
+        return 'onecall: empty `grep` with `"` in pattern — RTK `grep` drops quotes; use `rg` or `/usr/bin/grep`.'
+    return None
 
 
 def _handle_claude_read(state, inp):
@@ -447,8 +520,7 @@ def main():
         sid = ev.get("session_id")
         state = load(sid)
         msg = _handle_claude_read(state, ev.get("tool_input") or {})
-        with open(state_path(sid), "w", encoding="utf-8") as f:
-            json.dump(state, f)
+        save(sid, state)
         if msg:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": msg}}))
         return
@@ -462,10 +534,13 @@ def main():
         rid, batch = None, 1
     resp = ev.get("tool_response")
     persisted = resp.get("persistedOutputSize") if isinstance(resp, dict) else None  # set only on overflow
-    msg = classify(state, (ev.get("tool_input") or {}).get("command", ""), result_text(resp),
-                   batch, rid, ev.get("prompt_id"), persisted)
-    with open(state_path(sid), "w", encoding="utf-8") as f:
-        json.dump(state, f)
+    cmd = (ev.get("tool_input") or {}).get("command", "")
+    out = result_text(resp)
+    msg = classify(state, cmd, out, batch, rid, ev.get("prompt_id"), persisted)
+    rtk_msg = _rtk_grep_nudge(cmd, out)
+    if rtk_msg:
+        msg = f"{msg}\n{rtk_msg}" if msg else rtk_msg
+    save(sid, state)
     if msg:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": msg}}))
 
@@ -636,6 +711,26 @@ def selftest():
     import shutil
     shutil.rmtree(tmp_sub, ignore_errors=True)
     shutil.rmtree(agy_dir, ignore_errors=True)
+    # Wave 3: F64 quotes, F65 ACTION, F66 SLICE PS, F68 RTK grep, F18 stale state cleanup
+    assert pieces("""pwsh -c "Write-Output 'a; b'" """) == 1
+    assert pieces("""grep -n "a||b" x.py; ls""") == 2
+    for act in ("New-Item foo", "Copy-Item a b", "Move-Item a b", "Rename-Item a b",
+                "git merge main", "git rebase main", "dotnet test", "npm run build"):
+        assert ACTION.search(act), act
+    assert follows("grep -n foo a.py", "a.py:244: foo", "Get-Content a.py | Select-Object -Skip 240 -First 20")
+    assert follows("grep -n foo a.py", "a.py:244: foo", "Get-Content a.py | Select-Object -Index 240..250")
+    assert "RTK" in (_rtk_grep_nudge('grep -n "foo" a.py', "") or "")
+    assert _rtk_grep_nudge('/usr/bin/grep -n "foo" a.py', "") is None
+    assert _rtk_grep_nudge('rg "foo" a.py', "") is None
+    assert _rtk_grep_nudge('grep -n "foo" a.py', "a.py:1:foo") is None
+    stale_s = state_path("selftest-stale-000")
+    with open(stale_s, "w", encoding="utf-8") as sf:
+        sf.write("{}")
+    old_ts = time.time() - 8 * 86400
+    os.utime(stale_s, (old_ts, old_ts))
+    save("selftest-fresh-000", {"ok": 1})
+    assert not os.path.exists(stale_s) and os.path.exists(state_path("selftest-fresh-000"))
+    os.remove(state_path("selftest-fresh-000"))
     print("selftest ok")
 
 
