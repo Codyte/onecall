@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Configure onecall across all detected agent hosts on this machine, idempotently.
 
-Usage: python install.py [--check] [--host all|claude|antigravity|codex] [--settings PATH]
+Usage: python install.py [--check] [--doctor] [--host all|claude|antigravity|codex] [--settings PATH]
 
 Supported hosts (auto-detected when --host all, the default):
-  - Claude Code (~/.claude): registers PostToolUse (Bash|PowerShell) in settings.json and ensures
+  - Claude Code (~/.claude): registers PostToolUse (Bash|PowerShell|Read) in settings.json and ensures
     the ~/.claude/skills/onecall link/junction.
   - Antigravity (~/.gemini/config or ~/.gemini/antigravity): registers PostInvocation in
     ~/.gemini/config/hooks.json under the "onecall" hook key.
@@ -16,25 +16,26 @@ home dir; rerunning after the skill folder moved repairs the stored path. `--che
 """
 # ====================== BEGIN NAV INDEX ======================
 # NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-#   L37      28B  MATCHER
-#   L38      59B  SKILL_DIR
-#   L39      43B  HOOK
-#   L40      40B  COMMAND
-#   L41      59B  NAVINDEX_REPO
-#   L44     102B  ours
-#   L48     704B  wire
-#   L61     374B  wire_antigravity
-#   L72     994B  ensure_skill_link
-#   L100    1.0K  ensure_navindex_twin
-#   L124    507B  _apply_json
-#   L140    1.4K  init_hosts
-#   L169    1.6K  main
-#   L205    1.0K  selftest
+#   L38      33B  MATCHER
+#   L39      59B  SKILL_DIR
+#   L40      43B  HOOK
+#   L41      40B  COMMAND
+#   L42      59B  NAVINDEX_REPO
+#   L45     102B  ours
+#   L49     704B  wire
+#   L62     374B  wire_antigravity
+#   L73     994B  ensure_skill_link
+#   L101    1.0K  ensure_navindex_twin
+#   L125    507B  _apply_json
+#   L141    1.4K  init_hosts
+#   L170    711B  doctor
+#   L189    1.6K  main
+#   L227    1.1K  selftest
 # ======================= END NAV INDEX =======================
 
 import json, os, pathlib, subprocess, sys
 
-MATCHER = "Bash|PowerShell"
+MATCHER = "Bash|PowerShell|Read"
 SKILL_DIR = pathlib.Path(__file__).resolve().parent.parent
 HOOK = SKILL_DIR / "hooks" / "posttool.py"
 COMMAND = f'python "{HOOK.as_posix()}"'
@@ -166,7 +167,28 @@ def init_hosts(host="all", check=False, claude_settings=None, home=None):
     return results
 
 
+def doctor():
+    """Run --check across detected hosts plus all 4 onecall selftests."""
+    rc = main(["--check"])
+    tests = [
+        SKILL_DIR / "scripts" / "navbridge.py",
+        SKILL_DIR / "scripts" / "oc.py",
+        SKILL_DIR / "hooks" / "posttool.py",
+        SKILL_DIR / "scripts" / "install.py",
+    ]
+    for t in tests:
+        r = subprocess.run([sys.executable, str(t), "--selftest"], capture_output=True, text=True)
+        out = (r.stdout or r.stderr or "").strip().splitlines()
+        msg = out[-1] if out else f"exit {r.returncode}"
+        print(f"onecall [test:{t.name}]: {'ok' if r.returncode == 0 else 'FAIL'} ({msg})")
+        if r.returncode != 0:
+            rc = 1
+    return rc
+
+
 def main(args):
+    if "--doctor" in args:
+        return doctor()
     check = "--check" in args
     no_twin = "--no-twin" in args
     host = args[args.index("--host") + 1] if "--host" in args else "all"
@@ -215,6 +237,7 @@ def selftest():
     assert "handoff" in ag and ag["onecall"]["PostInvocation"][0]["command"] == COMMAND
     ag["onecall"]["PostInvocation"][0]["command"] = 'python "/old/posttool.py"'
     assert wire_antigravity(ag) == "repaired" and wire_antigravity(ag) == "ok"
+    assert MATCHER == "Bash|PowerShell|Read"
     print("selftest ok")
 
 

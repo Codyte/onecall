@@ -15,31 +15,36 @@ Per-session counters live in the temp dir; `--summary SESSION_ID` prints them.
 """
 # ====================== BEGIN NAV INDEX ======================
 # NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-#   L47     399B  _SCRIPTS
-#   L57      84B  SPILL_PATH_RE
-#   L58      25B  READ_MAP_MIN_LINES
-#   L59      94B  LABEL
-#   L60      86B  TOKEN
-#   L61      90B  MARK
-#   L62     229B  ACTION
-#   L66     233B  result_text
-#   L74     308B  pieces
-#   L81      82B  program
-#   L85     729B  follows
-#   L97      94B  SLICE
-#   L100    724B  depends
-#   L112    970B  siblings
-#   L135    1.2K  _overflow_map
-#   L161    2.9K  classify
-#   L212    133B  state_path
-#   L216    157B  load
-#   L224    2.1K  antigravity_recent_runs
-#   L277    1.0K  _large_read_maps
-#   L301    970B  handle_antigravity
-#   L326    896B  main
-#   L349    877B  should_block
-#   L365    544B  pre
-#   L379    7.5K  selftest
+#   L52     399B  _SCRIPTS
+#   L62      84B  SPILL_PATH_RE
+#   L63      25B  READ_MAP_MIN_LINES
+#   L64      94B  LABEL
+#   L65      86B  TOKEN
+#   L66      90B  MARK
+#   L67     229B  ACTION
+#   L71     233B  result_text
+#   L79     308B  pieces
+#   L86      82B  program
+#   L90     729B  follows
+#   L102     94B  SLICE
+#   L105    724B  depends
+#   L117    970B  siblings
+#   L140    291B  _navi_hint
+#   L148    266B  _cmd_navi_hint
+#   L159    1.2K  _overflow_map
+#   L185    3.0K  classify
+#   L238    133B  state_path
+#   L242    157B  load
+#   L250     70B  _AGY_META_TOOLS
+#   L253    1.6K  _pair_tool_calls
+#   L294    2.8K  antigravity_recent_runs
+#   L362    1.7K  _large_read_maps
+#   L405   1005B  handle_antigravity
+#   L430    351B  _handle_claude_read
+#   L440    1.3K  main
+#   L473    877B  should_block
+#   L489    544B  pre
+#   L503    9.8K  selftest
 # ======================= END NAV INDEX =======================
 
 import json, os, re, sys, tempfile
@@ -132,6 +137,25 @@ def siblings(transcript, tool_use_id, tail=262144):
     return rid, len(by_rid.get(rid, ())) or 1
 
 
+def _navi_hint(path_or_dir):
+    if not path_or_dir:
+        return ""
+    d = path_or_dir if os.path.isdir(path_or_dir) else os.path.dirname(os.path.abspath(path_or_dir))
+    navi = os.path.join(d, "__navi__.md")
+    return f"Folder map available: {navi}" if os.path.isfile(navi) else ""
+
+
+def _cmd_navi_hint(cmd):
+    if not cmd:
+        return ""
+    for tok in re.findall(r"""(?:[A-Za-z]:[\\/][^\s'"`|;&><]+|[\w./\\-]+)""", cmd):
+        if os.path.exists(tok):
+            h = _navi_hint(tok)
+            if h:
+                return h
+    return ""
+
+
 def _overflow_map(state, cmd, out, spill_path=None, max_bytes=850):
     """Build a compact navindex map for an overflowed shell call (<= max_bytes, never mutates disk)."""
     if navbridge is None:
@@ -202,8 +226,10 @@ def classify(state, cmd, out, batch=1, rid=None, prompt=None, size=None, cap=CAP
         if state["streak"] >= STREAK:
             state["streak"] = state["counted"] = 0
             state["nudges"] = state.get("nudges", 0) + 1
-            return (f"onecall: {STREAK} small single-piece calls in a row. If they did not depend on each other, "
-                    "they were one layer: one call with `=== N ===` labels. Each round-trip re-reads the whole window.")
+            msg = (f"onecall: {STREAK} small single-piece calls in a row. If they did not depend on each other, "
+                   "they were one layer: one call with `=== N ===` labels. Each round-trip re-reads the whole window.")
+            nh = _cmd_navi_hint(cmd)
+            return f"{msg}\n{nh}" if nh else msg
         return None
     state["streak"] = 0
     return None
@@ -221,10 +247,54 @@ def load(sid):
         return {}
 
 
+_AGY_META_TOOLS = {"update_focus", "update_steps", "task_boundary"}
+
+
+def _pair_tool_calls(tcs, generics):
+    """Pair PLANNER_RESPONSE tool_calls with GENERIC result steps safely even when mixed/meta tools appear."""
+    by_id = {}
+    for g in generics:
+        gid = g.get("tool_call_id") or g.get("id")
+        if gid:
+            by_id[gid] = g
+    if by_id:
+        return [(tc, by_id.get(tc.get("tool_call_id") or tc.get("id"), {})) for tc in tcs]
+    if len(generics) == len(tcs):
+        return list(zip(tcs, generics))
+    non_meta = [tc for tc in tcs if tc.get("name") not in _AGY_META_TOOLS]
+    if len(generics) == len(non_meta):
+        it = iter(generics)
+        return [(tc, {} if tc.get("name") in _AGY_META_TOOLS else next(it)) for tc in tcs]
+    # Fallback: align run_command/read_file sequentially by result signature without mis-pairing
+    paired, g_idx = [], 0
+    for tc in tcs:
+        name = tc.get("name")
+        if name in _AGY_META_TOOLS:
+            paired.append((tc, {}))
+            continue
+        if name == "run_command":
+            match = {}
+            for k in range(g_idx, len(generics)):
+                g = generics[k]
+                gc = g.get("content") if isinstance(g.get("content"), str) else ""
+                if ("exit_code" in g or "Command exited" in gc or "Command output:" in gc
+                        or ".system_generated/steps/" in gc):
+                    match = g
+                    g_idx = k + 1
+                    break
+            paired.append((tc, match))
+        elif g_idx < len(generics):
+            paired.append((tc, generics[g_idx]))
+            g_idx += 1
+        else:
+            paired.append((tc, {}))
+    return paired
+
+
 def antigravity_recent_runs(transcript, after_step=-1, tail=524288):
     """Extract (planner_step, prompt_step, runs, reads) for the latest Antigravity
     PLANNER_RESPONSE with step_index > after_step.
-    runs: [(cmd, out, size_override)], reads: [(path, start_line)]."""
+    runs: [(cmd, out, size_override, spill_path)], reads: [(path, start_line, span)]."""
     if not transcript or not os.path.isfile(transcript):
         return None, None, [], []
     with open(transcript, "rb") as f:
@@ -256,36 +326,64 @@ def antigravity_recent_runs(transcript, after_step=-1, tail=524288):
             break
         if e.get("type") == "GENERIC":
             generics.append(e)
+    sys_gen = os.path.dirname(os.path.dirname(os.path.abspath(transcript)))
     runs, reads = [], []
-    for idx, tc in enumerate(tcs):
+    for tc, g in _pair_tool_calls(tcs, generics):
         name = tc.get("name")
         args = tc.get("args") or {}
         if name == "run_command":
             cmd = args.get("CommandLine") or ""
-            g = generics[idx] if idx < len(generics) else {}
             out = g.get("content") if isinstance(g.get("content"), str) else ""
             truncated = bool(g.get("truncated_fields")) or ".system_generated/steps/" in out
-            sz = max(len(out.encode("utf-8", "replace")), AGY_CAP + 1) if truncated else None
-            runs.append((cmd, out, sz))
+            spill_path = None
+            if truncated and g.get("step_index") is not None:
+                cand = os.path.join(sys_gen, "steps", str(g["step_index"]), "output.txt")
+                if os.path.isfile(cand):
+                    spill_path = cand
+            sz = None
+            if truncated:
+                sz = max(len(out.encode("utf-8", "replace")),
+                         os.path.getsize(spill_path) if spill_path else 0, AGY_CAP + 1)
+            runs.append((cmd, out, sz, spill_path))
         elif name == "read_file":
             rpath = args.get("Path") or ""
             if rpath:
-                reads.append((rpath, args.get("StartLine")))
+                sl, el = args.get("StartLine"), args.get("EndLine")
+                span = None
+                if sl is not None and el is not None:
+                    try:
+                        span = int(el) - int(sl) + 1
+                    except (TypeError, ValueError):
+                        span = None
+                reads.append((rpath, sl, span))
     return pstep, prompt, runs, reads
 
 
 def _large_read_maps(state, reads, max_bytes=850):
-    """Return compact navindex maps for large unindexed files opened from line 1 (once per file/session)."""
+    """Return compact navindex maps for large unindexed files (on top read or >=2 small slices) + __navi__.md pointer."""
     if navbridge is None or not reads:
         return []
     seen = state.setdefault("mapped_reads", [])
+    slices = state.setdefault("read_slices", {})
     msgs = []
-    for rpath, start_line in reads:
-        if start_line is not None and int(start_line) > 1:
+    for item in reads:
+        rpath, start_line = item[0], item[1]
+        span = item[2] if len(item) > 2 else None
+        if not rpath or not os.path.isfile(rpath):
             continue
         norm = os.path.normcase(os.path.abspath(rpath))
-        if norm in seen or not os.path.isfile(rpath):
+        if norm in seen:
             continue
+        is_top = start_line is None or int(start_line) <= 1
+        blind_walk = False
+        if not is_top:
+            if span is not None and 1 <= int(span) <= 250:
+                slices[norm] = slices.get(norm, 0) + 1
+                if len(slices) > 50:
+                    del slices[next(iter(slices))]
+                blind_walk = slices[norm] >= 2
+            if not blind_walk:
+                continue
         n_lines, omap = navbridge.outline_file(rpath, max_bytes=max_bytes, max_entries=20,
                                                min_lines=READ_MAP_MIN_LINES, skip_if_headered=True)
         if not omap:
@@ -293,8 +391,14 @@ def _large_read_maps(state, reads, max_bytes=850):
         seen.append(norm)
         if len(seen) > 50:
             del seen[:-50]
-        msgs.append(f"onecall+navindex: {os.path.basename(rpath)} ({n_lines} lines, no NAV INDEX header). "
-                    f"Jump directly with read_file(StartLine, EndLine):\n{omap}")
+        nh = _navi_hint(rpath)
+        hdr = (f"onecall+navindex (blind walk on {os.path.basename(rpath)}, {n_lines} lines, no NAV INDEX header)."
+               if blind_walk else
+               f"onecall+navindex: {os.path.basename(rpath)} ({n_lines} lines, no NAV INDEX header).")
+        msg = f"{hdr} Jump directly:\n{omap}"
+        if nh:
+            msg = f"{msg}\n{nh}"
+        msgs.append(msg)
     return msgs
 
 
@@ -308,9 +412,9 @@ def handle_antigravity(ev):
         return
     msgs = []
     batch = len(runs)
-    for cmd, out, sz in runs:
+    for cmd, out, sz, spill_path in runs:
         m = classify(state, cmd, out, batch=batch, rid=f"agy-{pstep}", prompt=prompt,
-                     size=sz, cap=AGY_CAP, near=AGY_NEAR)
+                     size=sz, cap=AGY_CAP, near=AGY_NEAR, spill_path=spill_path)
         if m:
             msgs.append(m)
     msgs.extend(_large_read_maps(state, reads))
@@ -323,12 +427,32 @@ def handle_antigravity(ev):
         print("{}")
 
 
+def _handle_claude_read(state, inp):
+    fpath = inp.get("file_path") or ""
+    offset = inp.get("offset")
+    limit = inp.get("limit")
+    start = int(offset) if offset is not None else None
+    span = int(limit) if limit is not None else None
+    msgs = _large_read_maps(state, [(fpath, start, span)])
+    return "\n".join(msgs) if msgs else None
+
+
 def main():
     ev = json.load(sys.stdin)
     if "hookEventName" in ev:
         handle_antigravity(ev)
         return
-    if ev.get("tool_name") not in ("Bash", "PowerShell"):
+    tool = ev.get("tool_name")
+    if tool == "Read":
+        sid = ev.get("session_id")
+        state = load(sid)
+        msg = _handle_claude_read(state, ev.get("tool_input") or {})
+        with open(state_path(sid), "w", encoding="utf-8") as f:
+            json.dump(state, f)
+        if msg:
+            print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": msg}}))
+        return
+    if tool not in ("Bash", "PowerShell"):
         return
     sid = ev.get("session_id")
     state = load(sid)
@@ -454,25 +578,64 @@ def selftest():
         f.write("\n".join(json.dumps(r) for r in agy_rows))
     pstep, pr, runs, reads = antigravity_recent_runs(f.name, after_step=-1)
     assert pstep == 2 and pr == 1 and len(runs) == 1 and runs[0][0] == "cat huge.txt" and runs[0][2] == AGY_CAP + 1
-    assert reads == [("a.py", None)]
+    assert reads == [("a.py", None, None)]
     assert antigravity_recent_runs(f.name, after_step=2)[0] is None
     as_ = {}
     assert "overflowed" in classify(as_, runs[0][0], runs[0][1], size=runs[0][2], cap=AGY_CAP, near=AGY_NEAR)
     assert "close to" in classify(as_, "ls", "x" * 9500, cap=AGY_CAP, near=AGY_NEAR)
     os.remove(f.name)
-    # overflow with spilled code file + large unindexed read_file map injection
-    with tf.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as pf:
-        pf.write("\n".join(f"def fn_{k}():\n    return {k}\n" for k in range(250)))
-        py_tmp = pf.name
+    # F12 + F13: mixed meta/read/run pairing (meta skipped) + steps/<idx>/output.txt spill resolution
+    agy_dir = tf.mkdtemp()
+    logs_d = os.path.join(agy_dir, ".system_generated", "logs")
+    step_d = os.path.join(agy_dir, ".system_generated", "steps", "14")
+    os.makedirs(logs_d); os.makedirs(step_d)
+    big_py_txt = "\n".join(f"def fn_{k}():\n    return {k}\n" for k in range(250))
+    step_out = os.path.join(step_d, "output.txt")
+    with open(step_out, "w", encoding="utf-8") as sf:
+        sf.write(big_py_txt)
+    tr_path = os.path.join(logs_d, "transcript.jsonl")
+    mixed_rows = [
+        {"step_index": 10, "type": "USER_INPUT", "content": "go"},
+        {"step_index": 11, "type": "PLANNER_RESPONSE", "tool_calls": [
+            {"name": "update_focus", "args": {"focus": "working"}},
+            {"name": "read_file", "args": {"Path": "b.py", "StartLine": 10, "EndLine": 80}},
+            {"name": "run_command", "args": {"CommandLine": "python tool.py"}},
+        ]},
+        {"step_index": 13, "type": "GENERIC", "content": "Showing lines 10-80"},
+        {"step_index": 14, "type": "GENERIC", "exit_code": 0, "content": "short preview", "truncated_fields": ["content"]},
+    ]
+    with open(tr_path, "w", encoding="utf-8") as tfp:
+        tfp.write("\n".join(json.dumps(r) for r in mixed_rows))
+    _, _, mruns, mreads = antigravity_recent_runs(tr_path, after_step=-1)
+    assert len(mruns) == 1 and mruns[0][0] == "python tool.py" and mruns[0][3] == step_out, mruns
+    assert mreads == [("b.py", 10, 71)], mreads
+    # overflow with spilled code file + large unindexed read_file map injection + F11 + F14 + F15
+    tmp_sub = tf.mkdtemp()
+    with open(os.path.join(tmp_sub, "__navi__.md"), "w", encoding="utf-8") as nf:
+        nf.write("# navi\n")
+    py_tmp = os.path.join(tmp_sub, "sample_mod.py")
+    with open(py_tmp, "w", encoding="utf-8") as pf:
+        pf.write(big_py_txt)
     if navbridge and navbridge.navindex_present():
-        ov = classify({}, f"cat {py_tmp}", f"full output at {py_tmp}", size=AGY_CAP + 50, cap=AGY_CAP, near=AGY_NEAR, spill_path=py_tmp)
+        ov = classify({}, f"cat {py_tmp}", f"full output at {py_tmp}", size=AGY_CAP + 50, cap=AGY_CAP, near=AGY_NEAR, spill_path=mruns[0][3])
         assert "[navindex map" in ov and "fn_0" in ov, ov
         st_r = {}
         rm = _large_read_maps(st_r, [(py_tmp, None)])
-        assert len(rm) == 1 and "onecall+navindex:" in rm[0] and "fn_0" in rm[0], rm
+        assert len(rm) == 1 and "onecall+navindex:" in rm[0] and "fn_0" in rm[0] and "Folder map available:" in rm[0], rm
         assert _large_read_maps(st_r, [(py_tmp, None)]) == []  # once per file per session
-        assert _large_read_maps({}, [(py_tmp, 50)]) == []      # sliced read skipped
-    os.remove(py_tmp)
+        assert _large_read_maps({}, [(py_tmp, 50)]) == []      # single sliced read skipped
+        # F14: >=2 small slices on same unindexed file triggers blind-walk map
+        bw_st = {}
+        assert _large_read_maps(bw_st, [(py_tmp, 20, 80)]) == []
+        bw = _large_read_maps(bw_st, [(py_tmp, 90, 80)])
+        assert len(bw) == 1 and "blind walk" in bw[0] and "fn_0" in bw[0] and "Folder map available:" in bw[0], bw
+        # F11: Claude Code Read hook helper
+        cr = _handle_claude_read({}, {"file_path": py_tmp, "offset": 1, "limit": 100})
+        assert cr and "onecall+navindex:" in cr and "fn_0" in cr, cr
+        assert _handle_claude_read({}, {"file_path": py_tmp, "offset": 50, "limit": 50}) is None
+    import shutil
+    shutil.rmtree(tmp_sub, ignore_errors=True)
+    shutil.rmtree(agy_dir, ignore_errors=True)
     print("selftest ok")
 
 

@@ -10,6 +10,30 @@ in-memory `outline()` to generate compact line maps (<= 900 B) for:
 If `navindex` is not installed yet, falls back to a minimal built-in outline (diff/grep/headings)
 and exposes `MISSING_HINT` so the agent knows how to install the twin skill from git.
 """
+# ====================== BEGIN NAV INDEX ======================
+# NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
+#   L40      57B  NAVINDEX_REPO
+#   L41     105B  MISSING_HINT
+#   L42      73B  MAX_SCAN_BYTES
+#   L44      77B  _MOD_CACHE
+#   L45      18B  _NAV_PATH
+#   L47     130B  _EXT_RE
+#   L48      51B  _DIFF_RE
+#   L49      68B  _GREP_RE
+#   L50      64B  _HEAD_RE
+#   L51     115B  _READER_CMDS
+#   L54     749B  find_navindex_script
+#   L71     664B  load_navindex
+#   L91      65B  navindex_present
+#   L95     294B  has_nav_header
+#   L105    326B  _is_reader_segment
+#   L116    783B  guess_path_from_cmd
+#   L138    1.4K  _fallback_outline
+#   L183    658B  outline_text
+#   L200    1.1K  outline_file
+#   L228    1.9K  selftest
+# ======================= END NAV INDEX =======================
+
 
 import importlib.util, os, pathlib, re, sys
 
@@ -22,8 +46,9 @@ _NAV_PATH = None
 
 _EXT_RE = re.compile(r"""(?:^|[\s'"(=:])([^\s'"`|;&><]+\.(?:py|js|mjs|cjs|jsx|ts|tsx|go|ps1|psm1|cs|md|json|txt|log))\b""", re.I)
 _DIFF_RE = re.compile(r"^diff --git a/.+ b/(.+)$")
-_GREP_RE = re.compile(r"^([^\s:][^:]{0,160}):(\d+):")
+_GREP_RE = re.compile(r"^((?:[A-Za-z]:)?[^\s:][^:]{0,160}):(\d+):")
 _HEAD_RE = re.compile(r"^(?:===+\s*.+?\s*===+|#{1,2}\s+\S.+)$")
+_READER_CMDS = {"cat", "get-content", "gc", "type", "sed", "head", "tail", "select-string", "sls", "rg", "grep"}
 
 
 def find_navindex_script(home=None):
@@ -77,19 +102,37 @@ def has_nav_header(text, head_lines=45):
     return False
 
 
+def _is_reader_segment(seg):
+    s = re.sub(r"^(?:\s*\w+=\S+)+\s*", "", seg.strip())
+    toks = s.split()
+    if not toks:
+        return False
+    cmd0 = os.path.basename(toks[0].strip("\"'")).lower()
+    if cmd0 in _READER_CMDS:
+        return True
+    return cmd0 == "git" and len(toks) > 1 and toks[1].lower() == "show"
+
+
 def guess_path_from_cmd(cmd):
-    """Extract the most likely target file path/extension mentioned in a shell command."""
+    """Extract a target file path only when the command reads/displays a file (not script execution)."""
     if not cmd:
         return ""
-    matches = _EXT_RE.findall(cmd)
-    if not matches:
-        return ""
-    # Prefer the last non-script path (e.g., `python tool.py big.cs` -> `big.cs`, `cat a.py` -> `a.py`)
-    for m in reversed(matches):
-        base = os.path.basename(m).lower()
-        if base not in ("oc.py", "navindex.py", "posttool.py"):
-            return m
-    return matches[-1]
+    for seg in reversed(re.split(r"[;\n|]+|&&|\|\|", cmd)):
+        if not _is_reader_segment(seg):
+            continue
+        matches = _EXT_RE.findall(seg)
+        if not matches:
+            continue
+        for m in reversed(matches):
+            if ":" in m and not re.match(r"^[A-Za-z]:[\\/]", m):
+                m = m.split(":", 1)[1]
+            if os.path.basename(m).lower() not in ("oc.py", "navindex.py", "posttool.py"):
+                return m
+        m = matches[-1]
+        if ":" in m and not re.match(r"^[A-Za-z]:[\\/]", m):
+            m = m.split(":", 1)[1]
+        return m
+    return ""
 
 
 def _fallback_outline(text, max_entries=20, max_bytes=900):
@@ -161,9 +204,18 @@ def outline_file(path, max_bytes=900, max_entries=20, min_lines=400, skip_if_hea
     try:
         with open(path, "rb") as f:
             raw = f.read(MAX_SCAN_BYTES)
-        if b"\x00" in raw[:4096]:  # binary file
-            return 0, ""
-        text = raw.decode("utf-8", "replace")
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+            text = raw.decode("utf-16", "replace")
+            if "\x00" in text[:2048]:
+                return 0, ""
+        elif raw.startswith(b"\xef\xbb\xbf"):
+            if b"\x00" in raw[:4096]:
+                return 0, ""
+            text = raw.decode("utf-8-sig", "replace")
+        else:
+            if b"\x00" in raw[:4096]:  # binary file
+                return 0, ""
+            text = raw.decode("utf-8", "replace")
     except OSError:
         return 0, ""
     n_lines = text.count("\n") + (1 if text and not text.endswith("\n") else 0)
@@ -174,8 +226,14 @@ def outline_file(path, max_bytes=900, max_entries=20, min_lines=400, skip_if_hea
 
 
 def selftest():
+    import tempfile as tf
     assert guess_path_from_cmd("cat src/app.py") == "src/app.py"
     assert guess_path_from_cmd("python oc.py -f foo.txt; Get-Content Big.cs") == "Big.cs"
+    assert guess_path_from_cmd("python audit.py --json") == ""
+    assert guess_path_from_cmd("pwsh test.ps1") == ""
+    assert guess_path_from_cmd("node app.js") == ""
+    assert guess_path_from_cmd("git show HEAD:src/app.py") == "src/app.py"
+    assert guess_path_from_cmd(r"rg foo C:\repo\Big.cs") == r"C:\repo\Big.cs"
     assert has_nav_header("# === BEGIN NAV INDEX ===\n# L10 foo\n")
     assert not has_nav_header("def a():\n    pass\n")
     sample_py = "\n".join(f"def fn_{i}():\n    return {i}\n" for i in range(40))
@@ -185,6 +243,19 @@ def selftest():
     diff = "diff --git a/a.py b/a.py\n+x\n" + (" context\n" * 6) + "diff --git a/b.py b/b.py\n-y\n" + (" context\n" * 6)
     dm = _fallback_outline(diff, max_bytes=500)
     assert "a.py" in dm and "b.py" in dm, dm
+    win_grep = "C:\\repo\\a.py:10:x\nC:\\repo\\a.py:20:y\n" + "\n".join(f"C:\\repo\\b.py:{i}:z" for i in range(1, 12))
+    wm = _fallback_outline(win_grep, max_bytes=500)
+    assert r"C:\repo\a.py" in wm and r"C:\repo\b.py" in wm, wm
+    # UTF-16 LE BOM & UTF-8 BOM handling in outline_file
+    for enc, suf in (("utf-16", ".py"), ("utf-8-sig", ".py")):
+        with tf.NamedTemporaryFile("wb", suffix=suf, delete=False) as fp:
+            fp.write(sample_py.encode(enc))
+            tp = fp.name
+        try:
+            nl, om = outline_file(tp, max_bytes=700, min_lines=10)
+            assert nl >= 70 and (not navindex_present() or "fn_0" in om), (enc, nl, om)
+        finally:
+            os.remove(tp)
     print(f"navbridge selftest ok (navindex_present={navindex_present()})")
 
 

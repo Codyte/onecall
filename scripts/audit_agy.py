@@ -27,9 +27,9 @@ Reads `<brain>/<conv-id>/.system_generated/logs/transcript_full.jsonl` (falls ba
 #   L78     168B  parse_ts
 #   L87     312B  shell_pieces
 #   L96     1.5K  load_conversations
-#   L135     11K  audit
-#   L424    2.4K  print_report
-#   L447    813B  main
+#   L135     12K  audit
+#   L431    2.4K  print_report
+#   L455    813B  main
 # ======================= END NAV INDEX =======================
 
 import argparse, glob, json, os, re, sys
@@ -155,6 +155,7 @@ def audit(brain_dir, since="", top_n=10):
     sh_sizes = []
 
     rf_total = rf_dup = rf_navi = rf_blind_walks = rf_onecall_skill = 0
+    twin_navindex_maps = 0
     rf_bytes = []
 
     sub_models = Counter()
@@ -192,6 +193,11 @@ def audit(brain_dir, since="", top_n=10):
         s_read_seen = set()
         s_slices = defaultdict(list)
         s_boot = False
+        for ev in evs:
+            if ev.get("type") == "SYSTEM_MESSAGE":
+                sc = ev.get("content") or ""
+                if "[Message]" not in sc and ("[navindex map" in sc or "onecall+navindex:" in sc):
+                    twin_navindex_maps += 1
         prev_ctx = prev_model = prev_ts = None
         prev_between = []
         prev_err = False
@@ -406,6 +412,7 @@ def audit(brain_dir, since="", top_n=10):
         parallel_pct=round(100.0 * (act_turns - act_per_turn[1]) / max(1, act_turns), 1),
         rf_total=rf_total, rf_mb=round(sum(rf_bytes) / 1e6, 2), rf_dup=rf_dup,
         rf_navi=rf_navi, rf_blind_walks=rf_blind_walks, rf_onecall_skill=rf_onecall_skill,
+        twin_navindex_maps=twin_navindex_maps,
         meta_only_turns=meta_only_turns, meta_only_m=round(meta_only_tok / 1e6, 2),
         sub_tot=sub_tot, sub_flash_pct=round(100.0 * sub_models["flash"] / max(1, sub_tot), 1),
         sub_models=dict(sub_models), sub_ws=dict(sub_ws),
@@ -433,6 +440,7 @@ def print_report(r):
     print("\n--- Behavioral Scorecard ---")
     print(f"Shell   : {r['sh_total']} calls | batched {r['batched_pct']}% | oc.py {r['ocpy_pct']}% | ovfl {r['sh_overflows']} ({r['sh_overflow_pct']}%) | &&={r['sh_andand']} | sleep={r['sh_sleep']}")
     print(f"Reads   : {r['rf_total']} calls ({r['rf_mb']} MB) | dup={r['rf_dup']} | __navi__={r['rf_navi']} | blind_walks={r['rf_blind_walks']} | onecall/SKILL={r['rf_onecall_skill']}")
+    print(f"Twin navindex maps injected: {r['twin_navindex_maps']}")
     print(f"Turns   : parallel(2+)={r['parallel_pct']}% | meta_only={r['meta_only_turns']} ({r['meta_only_m']} M tok) | waste_post_err={r['waste_pct']}% ({r['waste_m']} M)")
     print(f"Agents  : {r['sub_tot']} spawns | flash={r['sub_flash_pct']}% | models={r['sub_models']} | ws={r['sub_ws']}")
     print(f"Main    : >150k={r['main_gt150k']}/{r['main']} | boot={r['main_boot']}/{r['main']} | src_reads={r['main_src_reads']} | src_edits={r['main_src_edits']} | poll(mt={r['mt_status']},sched={r['sched_poll']})")

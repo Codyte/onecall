@@ -16,22 +16,29 @@ its full output is spilled to <tmp>/oc/..., path in the label line (Read it with
 """
 # ====================== BEGIN NAV INDEX ======================
 # NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-#   L42      74B  RESERVE
-#   L45     367B  waterfill
-#   L55     469B  allocate
-#   L68     112B  clip
-#   L72     759B  fit
-#   L95     1.6K  assemble
-#   L123    440B  parse
-#   L139    508B  shell_argv
-#   L148    458B  run
-#   L159    352B  spiller
-#   L172    436B  default_budget
-#   L183    2.7K  selftest
-#   L223    1.1K  main
+#   L49      76B  RESERVE
+#   L50      50B  ANSI_RE
+#   L53      75B  strip_ansi
+#   L57     1.0K  infer_ext
+#   L83     214B  _call_spill
+#   L89     367B  waterfill
+#   L99     469B  allocate
+#   L112    112B  clip
+#   L116    759B  fit
+#   L139    189B  _piece_header
+#   L144    936B  _build_piece
+#   L162    2.5K  assemble
+#   L215    440B  parse
+#   L231    524B  shell_argv
+#   L240    458B  run
+#   L251    770B  spiller
+#   L275    427B  default_shell
+#   L284    436B  default_budget
+#   L295    4.7K  selftest
+#   L367    1.2K  main
 # ======================= END NAV INDEX =======================
 
-import argparse, os, shutil, subprocess, sys, tempfile, time
+import argparse, json, os, re, shutil, subprocess, sys, tempfile, time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
@@ -39,7 +46,44 @@ try:
 except Exception:
     navbridge = None
 
-RESERVE = 256  # bytes kept per piece for its label line and cut marker
+RESERVE = 256  # legacy constant; assemble() uses dynamic per-piece reserve
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+
+
+def strip_ansi(text):
+    return ANSI_RE.sub("", text) if text else text
+
+
+def infer_ext(text, cmd=""):
+    """Infer spill file extension (.json, .diff, .py, .log, or .txt) from command/content."""
+    if navbridge is not None and cmd:
+        hint = navbridge.guess_path_from_cmd(cmd)
+        _, ext = os.path.splitext(hint)
+        if ext and 1 < len(ext) <= 8 and ext[1:].isalnum():
+            return ext.lower()
+    if cmd and re.search(r"\bgit\s+diff\b", cmd):
+        return ".diff"
+    stripped = (text or "").lstrip()
+    if stripped.startswith(("{", "[")) and len(stripped) < 2_000_000:
+        try:
+            json.loads(stripped)
+            return ".json"
+        except Exception:
+            pass
+    head = stripped[:2000]
+    if stripped.startswith(("diff --git ", "--- a/", "Index: ")) or "\ndiff --git " in head:
+        return ".diff"
+    if stripped.startswith("#!/usr/bin/env python") or re.search(r"^(?:def |class |import |from \S+ import )", head, re.M):
+        return ".py"
+    if re.search(r"^(?:\d{4}-\d{2}-\d{2}[T ]|\[(?:INFO|WARN|ERROR|DEBUG)\])", head, re.M):
+        return ".log"
+    return ".txt"
+
+
+def _call_spill(spill, n, text, ext):
+    if getattr(spill, "accepts_ext", False) or getattr(getattr(spill, "__code__", None), "co_argcount", 2) >= 3:
+        return spill(n, text, ext)
+    return spill(n, text)
 
 
 def waterfill(needs, budget):
@@ -92,32 +136,80 @@ def fit(lines, a):
     return head, tail, len(lines) - len(head) - len(tail)
 
 
-def assemble(results, budget, width, spill, nav_map=True):
-    """results: dicts n,label,spec,exit,text[,cmd]. Returns the printed text (UTF-8 bytes <= budget when feasible)."""
-    pre = [[clip(l, width) for l in r["text"].splitlines()] for r in results]
-    needs = [sum(len(l.encode()) + 1 for l in ls) for ls in pre]
-    shares = allocate(needs, [r["spec"] for r in results], max(0, budget - RESERVE * len(results)))
-    out = []
-    for r, ls, need, a in zip(results, pre, needs, shares):
-        raw = len(r["text"].encode())
-        head, tail, omitted = fit(ls, a)
-        omap_lines = []
-        if omitted and nav_map and navbridge is not None and a >= 600:
-            hint = navbridge.guess_path_from_cmd(r.get("cmd") or r["label"])
-            omap = navbridge.outline_text(r["text"], path_hint=hint, max_bytes=min(900, a // 3), max_entries=20)
-            if omap:
-                omap_bytes = len(omap.encode("utf-8")) + 1
-                if omap_bytes < a - 120:
-                    omap_lines = omap.splitlines()
-                    head, tail, omitted = fit(ls, a - omap_bytes)
-        body = omap_lines + head + ([f"…[{omitted} lines cut]"] if omitted else []) + tail
-        cut = omitted or any(len(l) > width for l in r["text"].splitlines())
-        shown = sum(len(l.encode()) + 1 for l in omap_lines + head + tail)
-        lab = r["label"][:40]
-        path = spill(r["n"], r["text"]) if cut else None
-        out.append(f"=== {r['n']} {lab} · exit {r['exit']} · {shown}/{raw} B" + (f" · full: {path}" if path else "") + " ===")
-        out += body
-    return "\n".join(out) + "\n"
+def _piece_header(r, shown, raw, path):
+    lab = r["label"][:40]
+    return f"=== {r['n']} {lab} · exit {r['exit']} · {shown}/{raw} B" + (f" · full: {path}" if path else "") + " ==="
+
+
+def _build_piece(r, txt, ls, a, width, spill_path, nav_map):
+    raw = len(txt.encode("utf-8"))
+    head, tail, omitted = fit(ls, a)
+    omap_lines = []
+    if omitted and nav_map and navbridge is not None and a >= 600:
+        hint = navbridge.guess_path_from_cmd(r.get("cmd") or r["label"])
+        omap = navbridge.outline_text(txt, path_hint=hint, max_bytes=min(900, a // 3), max_entries=20)
+        if omap:
+            omap_bytes = len(omap.encode("utf-8")) + 1
+            if omap_bytes < a - 120:
+                omap_lines = omap.splitlines()
+                head, tail, omitted = fit(ls, a - omap_bytes)
+    body = omap_lines + head + ([f"…[{omitted} lines cut]"] if omitted else []) + tail
+    cut = bool(omitted or any(len(l) > width for l in txt.splitlines()))
+    shown = sum(len(l.encode("utf-8")) + 1 for l in omap_lines + head + tail)
+    return cut, body, _piece_header(r, shown, raw, spill_path if cut else None)
+
+
+def assemble(results, budget, width, spill, nav_map=True, keep_ansi=False):
+    """results: dicts n,label,spec,exit,text[,cmd]. Returns printed text strictly <= budget UTF-8 bytes when feasible."""
+    texts = [r["text"] if keep_ansi else strip_ansi(r["text"]) for r in results]
+    pre = [[clip(l, width) for l in t.splitlines()] for t in texts]
+    needs = [sum(len(l.encode("utf-8")) + 1 for l in ls) for ls in pre]
+    spill_overhead = len(tempfile.gettempdir().encode("utf-8")) + 80
+    reserves = []
+    for r, t, need in zip(results, texts, needs):
+        raw = len(t.encode("utf-8"))
+        hdr_b = len(_piece_header(r, raw, raw, None).encode("utf-8")) + 1
+        reserves.append(hdr_b + (spill_overhead if need > 120 else 28))
+    shares = allocate(needs, [r["spec"] for r in results], max(0, budget - sum(reserves)))
+
+    spill_paths = [None] * len(results)
+    built = []
+    for i, (r, txt, ls, a) in enumerate(zip(results, texts, pre, shares)):
+        cut_hint = any(len(l) > width for l in txt.splitlines()) or sum(len(l.encode("utf-8")) + 1 for l in ls) > a
+        if cut_hint:
+            spill_paths[i] = _call_spill(spill, r["n"], txt, infer_ext(txt, r.get("cmd") or ""))
+        built.append(_build_piece(r, txt, ls, a, width, spill_paths[i], nav_map))
+
+    def _render(items):
+        lines = []
+        for _, body, hdr in items:
+            lines.append(hdr)
+            lines.extend(body)
+        return "\n".join(lines) + "\n"
+
+    rendered = _render(built)
+    cur_bytes = len(rendered.encode("utf-8"))
+    if cur_bytes > budget:
+        # Shrink the largest piece shares by exact excess so output stays <= budget
+        eff = list(shares)
+        for _ in range(4):
+            excess = cur_bytes - budget
+            if excess <= 0:
+                break
+            order = sorted(range(len(results)), key=lambda idx: eff[idx], reverse=True)
+            for idx in order:
+                if eff[idx] <= 0 or excess <= 0:
+                    continue
+                cut_by = min(eff[idx], excess + 16)
+                eff[idx] -= cut_by
+                excess -= cut_by
+                if spill_paths[idx] is None and needs[idx] > eff[idx]:
+                    spill_paths[idx] = _call_spill(spill, results[idx]["n"], texts[idx],
+                                                   infer_ext(texts[idx], results[idx].get("cmd") or ""))
+                built[idx] = _build_piece(results[idx], texts[idx], pre[idx], eff[idx], width, spill_paths[idx], nav_map)
+            rendered = _render(built)
+            cur_bytes = len(rendered.encode("utf-8"))
+    return rendered
 
 
 def parse(text):
@@ -139,7 +231,7 @@ def parse(text):
 def shell_argv(shell, cmd):
     if shell == "pwsh":
         return [shutil.which("pwsh") or "powershell", "-NoProfile", "-NonInteractive", "-Command",
-                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + cmd]
+                "[Console]::OutputEncoding=$OutputEncoding=[Text.Encoding]::UTF8; " + cmd]
     git = os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Git", "bin", "bash.exe")
     # ponytail: System32 bash.exe is WSL, so prefer Git Bash by path; no other bash search
     return [git if os.path.exists(git) else shutil.which("bash") or "bash", "-c", cmd]
@@ -156,17 +248,37 @@ def run(cmd, shell, timeout):
         return "spawn", str(e)
 
 
-def spiller():
+def spiller(max_age_hours=48):
     d = os.path.join(tempfile.gettempdir(), "oc")
     os.makedirs(d, exist_ok=True)
+    cutoff = time.time() - max_age_hours * 3600
+    try:
+        for name in os.listdir(d):
+            fp = os.path.join(d, name)
+            if os.path.isfile(fp) and os.stat(fp).st_mtime < cutoff:
+                os.remove(fp)
+    except OSError:
+        pass
     stamp = time.strftime("%H%M%S") + f"-{os.getpid()}"
 
-    def spill(n, text):
-        p = os.path.join(d, f"{stamp}-{n}.txt")
+    def spill(n, text, ext=".txt"):
+        if not ext or not ext.startswith(".") or not ext[1:].isalnum():
+            ext = ".txt"
+        p = os.path.join(d, f"{stamp}-{n}{ext}")
         with open(p, "w", encoding="utf-8", newline="") as f:
             f.write(text)
         return p
+    spill.accepts_ext = True
     return spill
+
+
+def default_shell(env=None, is_windows=None):
+    """Default to pwsh on Windows when Antigravity or PowerShell env is active."""
+    e = os.environ if env is None else env
+    win = (os.name == "nt") if is_windows is None else is_windows
+    if win and (e.get("PSModulePath") or any(e.get(k) for k in ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_APP_DATA_DIR"))):
+        return "pwsh"
+    return "bash"
 
 
 def default_budget(env=None):
@@ -217,6 +329,38 @@ def selftest():
     assert len(ms.encode("utf-8")) <= 3000, len(ms.encode("utf-8"))
     if navbridge and navbridge.navindex_present():
         assert "[navindex map" in ms and "func_0" in ms and "full: /tmp/oc-py" in ms, ms[:400]
+    # F02/F54/F56/F61/F70/F51 checks
+    assert infer_ext('{"a": [1, 2]}', "python audit.py --json") == ".json"
+    assert infer_ext("diff --git a/x.py b/x.py\n+1", "git diff") == ".diff"
+    assert infer_ext("2026-12-15 INFO started", "") == ".log"
+    assert infer_ext("plain text", "cat app.py") == ".py"
+    assert default_shell({"PSModulePath": "C:\\PS"}, is_windows=True) == "pwsh"
+    assert default_shell({"ANTIGRAVITY_AGENT": "1"}, is_windows=True) == "pwsh"
+    assert default_shell({}, is_windows=False) == "bash"
+    assert "$OutputEncoding=[Text.Encoding]::UTF8" in shell_argv("pwsh", "echo hi")[4]
+    ansi_rs = [dict(n=1, label="color", cmd="ls", spec=False, exit=0, text="\x1b[31mred\x1b[0m\n")]
+    assert "\x1b[" not in assemble(ansi_rs, 2000, 240, lambda n, t: "/tmp/a")
+    assert "\x1b[31m" in assemble(ansi_rs, 2000, 240, lambda n, t: "/tmp/a", keep_ansi=True)
+    # F51 dynamic reserve: 10 tiny pieces fit under 1000 B (flat 256*10 would leave <0) + long spill path stays <= budget
+    tiny = [dict(n=i, label=f"t{i}", spec=False, exit=0, text="ok\n") for i in range(1, 11)]
+    ts = assemble(tiny, 1000, 240, lambda n, t: "/tmp/t")
+    assert len(ts.encode("utf-8")) <= 1000 and ts.count("ok\n") == 10, ts
+    long_sp = assemble([dict(n=1, label="big", spec=False, exit=0, text="z\n" * 500)],
+                       900, 240, lambda n, t, ext=".txt": ("C:\\very\\long\\spill\\dir\\" * 4) + f"1{ext}")
+    assert len(long_sp.encode("utf-8")) <= 900, len(long_sp.encode("utf-8"))
+    # F54 spill cleanup (>48h) + F02 spill ext
+    sp_dir = os.path.join(tempfile.gettempdir(), "oc")
+    os.makedirs(sp_dir, exist_ok=True)
+    old_f = os.path.join(sp_dir, "selftest-old-spill.txt")
+    with open(old_f, "w", encoding="utf-8") as f:
+        f.write("old")
+    old_t = time.time() - 49 * 3600
+    os.utime(old_f, (old_t, old_t))
+    sp_fn = spiller()
+    assert not os.path.exists(old_f)
+    new_f = sp_fn(99, '{"ok":true}', ".json")
+    assert new_f.endswith(".json") and os.path.isfile(new_f)
+    os.remove(new_f)
     print("oc selftest ok")
 
 
@@ -225,9 +369,10 @@ def main():
     ap.add_argument("-f", "--file")
     ap.add_argument("--budget", type=int, default=default_budget())
     ap.add_argument("--width", type=int, default=240)
-    ap.add_argument("--shell", choices=("bash", "pwsh"), default="bash")
+    ap.add_argument("--shell", choices=("bash", "pwsh"), default=default_shell())
     ap.add_argument("--timeout", type=int, default=60)
     ap.add_argument("--no-map", action="store_true", help="disable inline navindex map on cut pieces")
+    ap.add_argument("--keep-ansi", action="store_true", help="preserve ANSI color/CSI escape sequences")
     ap.add_argument("--selftest", action="store_true")
     a = ap.parse_args()
     if a.selftest:
@@ -237,7 +382,7 @@ def main():
     for n, label, cmd, spec in parse(text):
         code, out = run(cmd, a.shell, a.timeout)
         results.append(dict(n=n, label=label, cmd=cmd, spec=spec, exit=code, text=out))
-    sys.stdout.buffer.write(assemble(results, a.budget, a.width, spiller(), nav_map=not a.no_map).encode("utf-8"))
+    sys.stdout.buffer.write(assemble(results, a.budget, a.width, spiller(), nav_map=not a.no_map, keep_ansi=a.keep_ansi).encode("utf-8"))
 
 
 if __name__ == "__main__":
