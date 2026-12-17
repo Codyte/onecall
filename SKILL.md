@@ -11,23 +11,25 @@ description: >-
 
 <!-- ====================== BEGIN NAV INDEX ====================== -->
 <!-- NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex) -->
-<!--   L25     554B  onecall — one call per dependency layer -->
-<!--   L35     1.4K  Twin skill: navindex -->
-<!--   L58     825B  Why -->
-<!--   L77     3.8K  The method -->
-<!--   L125    1.5K  oc.py: the default runner -->
-<!--   L150    1.1K  A refused call is the most expensive call -->
-<!--   L167    1.9K  The cap -->
-<!--   L196    3.7K  Tools -->
-<!--   L239    389B  What this does not change -->
+<!--   L25     715B  onecall — one call per dependency layer -->
+<!--   L37     1.4K  Twin skill: navindex -->
+<!--   L60     825B  Why -->
+<!--   L79     3.8K  The method -->
+<!--   L127    1.5K  oc.py: the default runner -->
+<!--   L152    1.1K  A refused call is the most expensive call -->
+<!--   L169    1.9K  The cap -->
+<!--   L198    3.8K  Tools -->
+<!--   L243    389B  What this does not change -->
 <!-- ======================= END NAV INDEX ======================= -->
 
 # onecall — one call per dependency layer
 
 **Invoked with `init` (`/onecall init`)?** Run `python ~/.agents/skills/onecall/scripts/install.py`
 (or `--check` for read-only) to configure `onecall` across all detected agent hosts on this machine
-(Claude Code `PostToolUse`, Antigravity `PostInvocation` in `~/.gemini/config/hooks.json`, skill
-junctions for Claude/Codex, and its twin skill `navindex`).
+(Claude Code `PostToolUse`, Antigravity `PostInvocation` in `~/.gemini/config/hooks.json` +
+`~/.gemini/config/rules/onecall.md`, skill junctions for Claude/Codex, its twin skill `navindex`,
+and on Windows the `fastsh` MCP server — SHA-256 verified, MCP-only with zero conflicting hooks;
+pass `--no-fastsh` to skip).
 
 **Invoked with a question?** Before the first call, write the list of pieces and their layers,
 then make one labelled call per layer (§ The method).
@@ -195,11 +197,13 @@ Near misses (≥20k) were the same shapes: `cat` of whole CLAUDE.md/SKILL.md/sou
 
 ## Tools
 
-- **Init** `python scripts/install.py [--check] [--doctor] [--no-twin] [--host all|claude|antigravity|codex]`:
+- **Init** `python scripts/install.py [--check] [--doctor] [--no-twin] [--no-fastsh] [--host all|claude|antigravity|codex]`:
   idempotently wires `hooks/posttool.py` for every installed agent on the machine — Claude Code
   (`PostToolUse` `Bash|PowerShell|Read` in `~/.claude/settings.json`), Antigravity (`PostInvocation` in
-  `~/.gemini/config/hooks.json`, with the 10 KiB / 9 KB cap), skill junctions for Claude/Codex, and
-  ensures its twin skill `navindex` is cloned at `~/.agents/skills/navindex`. `--doctor` runs `--check` plus all 4 selftests.
+  `~/.gemini/config/hooks.json` + `~/.gemini/config/rules/onecall.md` with hybrid `fastsh` routing),
+  skill junctions for Claude/Codex, ensures its twin skill `navindex` is cloned at `~/.agents/skills/navindex`,
+  and on Windows installs/wires `QwinkleTee/fastsh` MCP-only (SHA-256 verified, no `--with-rules` / no
+  `PreToolUse` hooks; `--no-fastsh` skips). `--doctor` runs `--check` plus all 4 selftests.
 - **Bridge** `scripts/navbridge.py`: soft-imports `navindex.py` for pure in-memory outlining (with
   a minimal built-in fallback for diff/grep/headings if `navindex` is absent). `--selftest` verifies
   both paths.
