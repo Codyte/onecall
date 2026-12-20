@@ -15,43 +15,45 @@ Per-session counters live in the temp dir; `--summary SESSION_ID` prints them.
 """
 # ====================== BEGIN NAV INDEX ======================
 # NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-#   L59     469B  _SCRIPTS
-#   L70      84B  SPILL_PATH_RE
-#   L71     185B  POSIX_SEARCH_RE
-#   L76      25B  READ_MAP_MIN_LINES
-#   L77      94B  LABEL
-#   L78      86B  TOKEN
-#   L79      90B  MARK
-#   L80     312B  ACTION
-#   L88     233B  result_text
-#   L96     971B  _split_top_cmds
-#   L131    298B  pieces
-#   L138     82B  program
-#   L142    742B  follows
-#   L154    201B  SLICE
-#   L161    724B  depends
-#   L173    970B  siblings
-#   L196    291B  _navi_hint
-#   L204    351B  _cmd_navi_hint
-#   L217    1.2K  _overflow_map
-#   L243    3.2K  classify
-#   L298    133B  state_path
-#   L302    157B  load
-#   L310    603B  save
-#   L325     70B  _AGY_META_TOOLS
-#   L328    1.6K  _pair_tool_calls
-#   L369    2.8K  antigravity_recent_runs
-#   L437    1.7K  _large_read_maps
-#   L480    1.3K  _missed_navi_nudges
-#   L512    984B  _context_nudge
-#   L530    1.1K  _antigravity_latest_ctx
-#   L561    1.1K  handle_antigravity
-#   L591    445B  _rtk_grep_nudge
-#   L602    417B  _handle_claude_read
-#   L614    1.3K  main
-#   L649    877B  should_block
-#   L665    544B  pre
-#   L679     12K  selftest
+#   L61     469B  _SCRIPTS
+#   L72      84B  SPILL_PATH_RE
+#   L73     185B  POSIX_SEARCH_RE
+#   L78     123B  ERR_OUT_RE
+#   L79      25B  READ_MAP_MIN_LINES
+#   L80      94B  LABEL
+#   L81      86B  TOKEN
+#   L82      90B  MARK
+#   L83     312B  ACTION
+#   L91     233B  result_text
+#   L99     971B  _split_top_cmds
+#   L134    298B  pieces
+#   L141     82B  program
+#   L145    742B  follows
+#   L157    201B  SLICE
+#   L164    724B  depends
+#   L176    970B  siblings
+#   L199    291B  _navi_hint
+#   L207    351B  _cmd_navi_hint
+#   L220    1.2K  _overflow_map
+#   L246    3.9K  classify
+#   L317    133B  state_path
+#   L321    157B  load
+#   L329    603B  save
+#   L344     70B  _AGY_META_TOOLS
+#   L347    1.6K  _pair_tool_calls
+#   L388    2.8K  antigravity_recent_runs
+#   L456    1.7K  _large_read_maps
+#   L499    1.3K  _missed_navi_nudges
+#   L531    984B  _context_nudge
+#   L549    1.1K  _antigravity_latest_ctx
+#   L580    1.1K  handle_antigravity
+#   L610    445B  _rtk_grep_nudge
+#   L621    417B  _handle_claude_read
+#   L633    1.2K  _claude_latest_ctx
+#   L666    1.6K  main
+#   L710    877B  should_block
+#   L726    544B  pre
+#   L740     13K  selftest
 # ======================= END NAV INDEX =======================
 
 import json, os, re, sys, tempfile, time
@@ -73,6 +75,7 @@ POSIX_SEARCH_RE = re.compile(
     r"Get-Content|Select-String|Get-ChildItem)\b",
     re.I,
 )
+ERR_OUT_RE = re.compile(r"(?:Command exited with code|Exit code:?)\s+[1-9]\d*|Traceback \(most recent call last\):", re.I)
 READ_MAP_MIN_LINES = 400
 LABEL = re.compile(r"=== ?[\d.]+|\boc\.py\b")  # oc.py is a whole layer, never a single piece
 TOKEN = re.compile(r"[\w./\\:-]{6,}|\b\d{3,}\b")  # candidate paths, identifiers, ids
@@ -261,6 +264,19 @@ def classify(state, cmd, out, batch=1, rid=None, prompt=None, size=None, cap=CAP
             state["streak"] = 0
     state["calls"] = state.get("calls", 0) + 1
     state["chars"] = state.get("chars", 0) + size
+    # Identical failing command retry guard (silent on success or changed command shape)
+    cmd_norm = " ".join((cmd or "").split())
+    is_err = bool(ERR_OUT_RE.search(out or ""))
+    retry_msg = None
+    if is_err and cmd_norm:
+        if not sibling and state.get("last_err_cmd") == cmd_norm:
+            state["last_err_cmd"] = None
+            state["err_retries"] = state.get("err_retries", 0) + 1
+            retry_msg = "onecall: identical failing command retried. Change the command shape, quoting, or arguments before running it again."
+        else:
+            state["last_err_cmd"] = cmd_norm
+    elif not is_err:
+        state["last_err_cmd"] = None
     if size > cap:
         state["overflows"] = state.get("overflows", 0) + 1
         state["streak"] = 0
@@ -279,6 +295,9 @@ def classify(state, cmd, out, batch=1, rid=None, prompt=None, size=None, cap=CAP
         if state.pop("counted", False):
             state["streak"] = max(0, state.get("streak", 0) - 1)
         return None
+    if retry_msg:
+        state["streak"] = 0
+        return retry_msg
     state["counted"] = False
     if size < SMALL and batch == 1 and pieces(cmd) <= 1 and not LABEL.search(cmd) and not ACTION.search(cmd):
         state["streak"] = state.get("streak", 0) + 1
@@ -611,16 +630,54 @@ def _handle_claude_read(state, inp):
     return "\n".join(msgs) if msgs else None
 
 
+def _claude_latest_ctx(transcript, tail=65536):
+    """Read latest assistant usage (ctx_tokens, epoch_seconds) from Claude Code transcript tail."""
+    if not transcript or not os.path.isfile(transcript):
+        return 0, None
+    try:
+        with open(transcript, "rb") as f:
+            f.seek(max(0, os.path.getsize(transcript) - tail))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return 0, None
+    for line in reversed(lines):
+        if '"usage"' not in line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        m = e.get("message") or {}
+        u = m.get("usage") if e.get("type") == "assistant" else None
+        if isinstance(u, dict):
+            ctx = (u.get("input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0)
+            ts_s = e.get("timestamp") or ""
+            ep = None
+            if ts_s:
+                try:
+                    from datetime import datetime
+                    ep = datetime.fromisoformat(ts_s.replace("Z", "+00:00")).timestamp()
+                except Exception:
+                    ep = None
+            return ctx, ep
+    return 0, None
+
+
 def main():
     ev = json.load(sys.stdin)
     if "hookEventName" in ev:
         handle_antigravity(ev)
         return
     tool = ev.get("tool_name")
+    tr_path = ev.get("transcript_path")
     if tool == "Read":
         sid = ev.get("session_id")
         state = load(sid)
         msg = _handle_claude_read(state, ev.get("tool_input") or {})
+        ctx, ep = _claude_latest_ctx(tr_path)
+        cn = _context_nudge(state, ctx, ep)
+        if cn:
+            msg = f"{msg}\n{cn}" if msg else cn
         save(sid, state)
         if msg:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": msg}}))
@@ -630,7 +687,7 @@ def main():
     sid = ev.get("session_id")
     state = load(sid)
     try:
-        rid, batch = siblings(ev.get("transcript_path"), ev.get("tool_use_id"))
+        rid, batch = siblings(tr_path, ev.get("tool_use_id"))
     except Exception:
         rid, batch = None, 1
     resp = ev.get("tool_response")
@@ -641,6 +698,10 @@ def main():
     rtk_msg = _rtk_grep_nudge(cmd, out)
     if rtk_msg:
         msg = f"{msg}\n{rtk_msg}" if msg else rtk_msg
+    ctx, ep = _claude_latest_ctx(tr_path)
+    cn = _context_nudge(state, ctx, ep)
+    if cn:
+        msg = f"{msg}\n{cn}" if msg else cn
     save(sid, state)
     if msg:
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": msg}}))
@@ -857,6 +918,21 @@ def selftest():
     assert _context_nudge(hc_st, 180000, now_ts=2020.0) is None  # once per session
     ov_hint = classify({}, "rg pattern src/", "x" * 12000, size=12000, cap=AGY_CAP, near=AGY_NEAR)
     assert "fastsh" in ov_hint and "oc.py" in ov_hint, ov_hint
+    # Wave 4b: identical failing command retry guard + Claude Code _claude_latest_ctx
+    er_st = {}
+    assert classify(er_st, "python bad.py", "Command exited with code 1\nSyntaxError") is None
+    rm_err = classify(er_st, "python bad.py", "Command exited with code 1\nSyntaxError")
+    assert rm_err and "identical failing command" in rm_err, rm_err
+    assert classify(er_st, "python bad.py", "Command exited with code 0\nok") is None
+    cc_rows = [
+        {"type": "assistant", "timestamp": "2026-12-20T10:00:00Z",
+         "message": {"usage": {"input_tokens": 500, "cache_read_input_tokens": 160000, "cache_creation_input_tokens": 1000}}}
+    ]
+    with tf.NamedTemporaryFile("w", suffix=".jsonl", delete=False, encoding="utf-8") as cf:
+        cf.write("\n".join(json.dumps(r) for r in cc_rows))
+    c_ctx, c_ep = _claude_latest_ctx(cf.name)
+    assert c_ctx == 161500 and c_ep is not None
+    os.remove(cf.name)
     print("selftest ok")
 
 
