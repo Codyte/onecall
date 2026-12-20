@@ -15,39 +15,43 @@ Per-session counters live in the temp dir; `--summary SESSION_ID` prints them.
 """
 # ====================== BEGIN NAV INDEX ======================
 # NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-#   L55     399B  _SCRIPTS
-#   L65      84B  SPILL_PATH_RE
-#   L66      25B  READ_MAP_MIN_LINES
-#   L67      94B  LABEL
-#   L68      86B  TOKEN
-#   L69      90B  MARK
-#   L70     312B  ACTION
-#   L78     233B  result_text
-#   L86     971B  _split_top_cmds
-#   L121    298B  pieces
-#   L128     82B  program
-#   L132    742B  follows
-#   L144    201B  SLICE
-#   L151    724B  depends
-#   L163    970B  siblings
-#   L186    291B  _navi_hint
-#   L194    351B  _cmd_navi_hint
-#   L207    1.2K  _overflow_map
-#   L233    3.0K  classify
-#   L286    133B  state_path
-#   L290    157B  load
-#   L298    603B  save
-#   L313     70B  _AGY_META_TOOLS
-#   L316    1.6K  _pair_tool_calls
-#   L357    2.8K  antigravity_recent_runs
-#   L425    1.7K  _large_read_maps
-#   L468    938B  handle_antigravity
-#   L492    445B  _rtk_grep_nudge
-#   L503    351B  _handle_claude_read
-#   L513    1.3K  main
-#   L548    877B  should_block
-#   L564    544B  pre
-#   L578     11K  selftest
+#   L59     469B  _SCRIPTS
+#   L70      84B  SPILL_PATH_RE
+#   L71     185B  POSIX_SEARCH_RE
+#   L76      25B  READ_MAP_MIN_LINES
+#   L77      94B  LABEL
+#   L78      86B  TOKEN
+#   L79      90B  MARK
+#   L80     312B  ACTION
+#   L88     233B  result_text
+#   L96     971B  _split_top_cmds
+#   L131    298B  pieces
+#   L138     82B  program
+#   L142    742B  follows
+#   L154    201B  SLICE
+#   L161    724B  depends
+#   L173    970B  siblings
+#   L196    291B  _navi_hint
+#   L204    351B  _cmd_navi_hint
+#   L217    1.2K  _overflow_map
+#   L243    3.2K  classify
+#   L298    133B  state_path
+#   L302    157B  load
+#   L310    603B  save
+#   L325     70B  _AGY_META_TOOLS
+#   L328    1.6K  _pair_tool_calls
+#   L369    2.8K  antigravity_recent_runs
+#   L437    1.7K  _large_read_maps
+#   L480    1.3K  _missed_navi_nudges
+#   L512    984B  _context_nudge
+#   L530    1.1K  _antigravity_latest_ctx
+#   L561    1.1K  handle_antigravity
+#   L591    445B  _rtk_grep_nudge
+#   L602    417B  _handle_claude_read
+#   L614    1.3K  main
+#   L649    877B  should_block
+#   L665    544B  pre
+#   L679     12K  selftest
 # ======================= END NAV INDEX =======================
 
 import json, os, re, sys, tempfile, time
@@ -62,7 +66,13 @@ except Exception:
 
 CAP, NEAR, SMALL, STREAK = 30000, 25000, 2000, 3  # calibrated by scripts/calibrate.py
 AGY_CAP, AGY_NEAR = 10240, 9000  # Antigravity run_command hard cap (10 KiB) / near-cap
+HANDOFF_CAP, HANDOFF_IDLE_CTX, HANDOFF_IDLE_SEC = 150000, 100000, 300
 SPILL_PATH_RE = re.compile(r"""([A-Za-z]:[\\/][^\s'"<>]+\.txt|/[^\s'"<>]+\.txt)""")
+POSIX_SEARCH_RE = re.compile(
+    r"(?:^|[;\s|&])(rg|grep|fd|find|cat|head|tail|sed|diff|git\s+(?:log|diff|show|status)|"
+    r"Get-Content|Select-String|Get-ChildItem)\b",
+    re.I,
+)
 READ_MAP_MIN_LINES = 400
 LABEL = re.compile(r"=== ?[\d.]+|\boc\.py\b")  # oc.py is a whole layer, never a single piece
 TOKEN = re.compile(r"[\w./\\:-]{6,}|\b\d{3,}\b")  # candidate paths, identifiers, ids
@@ -256,6 +266,8 @@ def classify(state, cmd, out, batch=1, rid=None, prompt=None, size=None, cap=CAP
         state["streak"] = 0
         base = (f"onecall: this result overflowed ({size:,} bytes > ~{cap:,}); output was truncated. "
                 f"Re-run as bounded pieces (sum under {near:,} B) or split into parallel calls instead of reading the saved file whole.")
+        if cap == AGY_CAP and "oc.py" not in (cmd or "") and POSIX_SEARCH_RE.search(cmd or ""):
+            base += " Tip: route POSIX searches via fastsh (run_batch/run) or oc.py to avoid 10 KiB overflows."
         omap = _overflow_map(state, cmd, out, spill_path=spill_path)
         return f"{base}\n{omap}" if omap else base
     if size > near:
@@ -465,12 +477,94 @@ def _large_read_maps(state, reads, max_bytes=850):
     return msgs
 
 
+def _missed_navi_nudges(state, reads):
+    """Fire once per folder per session when 2+ files are read in a directory that has an unread __navi__.md."""
+    if not reads:
+        return []
+    read_dirs = set(state.get("navi_read_dirs") or [])
+    nudged = state.setdefault("navi_nudged_dirs", [])
+    counts = state.setdefault("dir_read_counts", {})
+    msgs = []
+    for item in reads:
+        rpath = item[0]
+        if not rpath:
+            continue
+        abs_p = os.path.abspath(rpath)
+        d_raw = os.path.dirname(abs_p)
+        d_norm = os.path.normcase(d_raw)
+        if os.path.basename(abs_p).lower() == "__navi__.md":
+            read_dirs.add(d_norm)
+            continue
+        counts[d_norm] = counts.get(d_norm, 0) + 1
+        if len(counts) > 80:
+            del counts[next(iter(counts))]
+        if counts[d_norm] >= 2 and d_norm not in read_dirs and d_norm not in nudged:
+            navi = os.path.join(d_raw, "__navi__.md")
+            if os.path.isfile(navi):
+                nudged.append(d_norm)
+                if len(nudged) > 50:
+                    del nudged[:-50]
+                msgs.append(f"navindex: {navi} exists (2+ files read here without opening it). Read the folder map first.")
+    state["navi_read_dirs"] = list(read_dirs)[-50:]
+    return msgs
+
+
+def _context_nudge(state, ctx, now_ts=None, cap_tok=HANDOFF_CAP, idle_ctx=HANDOFF_IDLE_CTX, idle_sec=HANDOFF_IDLE_SEC):
+    """Fire at most once per session when context crosses 150k, or once after >5 min idle at >=100k."""
+    msg = None
+    prev_ts = state.get("last_ts")
+    if ctx >= cap_tok and not state.get("handoff_150k_nudged"):
+        state["handoff_150k_nudged"] = True
+        msg = (f"handoff: context reached {ctx:,} tokens (>= {cap_tok:,}). "
+               "Finish the current step cleanly and run /handoff to avoid high re-read cost.")
+    elif (ctx >= idle_ctx and prev_ts is not None and now_ts is not None
+          and (now_ts - prev_ts) > idle_sec and not state.get("handoff_idle_nudged")):
+        state["handoff_idle_nudged"] = True
+        msg = (f"handoff: >5 min idle at {ctx:,} tokens (prompt cache likely expired). "
+               "Consider /handoff before heavy new work.")
+    if now_ts is not None:
+        state["last_ts"] = now_ts
+    return msg
+
+
+def _antigravity_latest_ctx(transcript, tail=65536):
+    """Read latest PLANNER_RESPONSE (ctx_tokens, epoch_seconds) from transcript tail."""
+    if not transcript or not os.path.isfile(transcript):
+        return 0, None
+    try:
+        with open(transcript, "rb") as f:
+            f.seek(max(0, os.path.getsize(transcript) - tail))
+            lines = f.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return 0, None
+    for line in reversed(lines):
+        if '"PLANNER_RESPONSE"' not in line:
+            continue
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if e.get("type") == "PLANNER_RESPONSE":
+            ctx = (e.get("input_tokens") or 0) + (e.get("cache_read_tokens") or 0)
+            ts_s = e.get("created_at") or ""
+            ep = None
+            if ts_s:
+                try:
+                    from datetime import datetime
+                    ep = datetime.fromisoformat(ts_s.replace("Z", "+00:00")).timestamp()
+                except Exception:
+                    ep = None
+            return ctx, ep
+    return 0, None
+
+
 def handle_antigravity(ev):
-    """Antigravity PostInvocation hook: inspect latest run_command and read_file steps from transcriptPath."""
+    """Antigravity PostInvocation hook: inspect latest run_command, read_file, and context ceiling."""
     sid = ev.get("conversationId") or "antigravity"
+    tr = ev.get("transcriptPath")
     state = load(sid)
-    pstep, prompt, runs, reads = antigravity_recent_runs(ev.get("transcriptPath"), state.get("agy_step", -1))
-    if pstep is None or (not runs and not reads):
+    pstep, prompt, runs, reads = antigravity_recent_runs(tr, state.get("agy_step", -1))
+    if pstep is None:
         print("{}")
         return
     msgs = []
@@ -481,6 +575,11 @@ def handle_antigravity(ev):
         if m:
             msgs.append(m)
     msgs.extend(_large_read_maps(state, reads))
+    msgs.extend(_missed_navi_nudges(state, reads))
+    ctx, ep = _antigravity_latest_ctx(tr)
+    cn = _context_nudge(state, ctx, ep)
+    if cn:
+        msgs.append(cn)
     state["agy_step"] = pstep
     save(sid, state)
     if msgs:
@@ -506,7 +605,9 @@ def _handle_claude_read(state, inp):
     limit = inp.get("limit")
     start = int(offset) if offset is not None else None
     span = int(limit) if limit is not None else None
-    msgs = _large_read_maps(state, [(fpath, start, span)])
+    item = [(fpath, start, span)]
+    msgs = _large_read_maps(state, item)
+    msgs.extend(_missed_navi_nudges(state, item))
     return "\n".join(msgs) if msgs else None
 
 
@@ -731,6 +832,31 @@ def selftest():
     save("selftest-fresh-000", {"ok": 1})
     assert not os.path.exists(stale_s) and os.path.exists(state_path("selftest-fresh-000"))
     os.remove(state_path("selftest-fresh-000"))
+    # Wave 4: missed_navi nudge, 150k/idle handoff sensor, and fastsh/oc.py overflow routing hint
+    mn_dir = tf.mkdtemp()
+    with open(os.path.join(mn_dir, "__navi__.md"), "w", encoding="utf-8") as nf:
+        nf.write("# map\n")
+    fa, fb = os.path.join(mn_dir, "a.py"), os.path.join(mn_dir, "b.py")
+    mn_st = {}
+    assert _missed_navi_nudges(mn_st, [(fa, 1, 20)]) == []
+    m2 = _missed_navi_nudges(mn_st, [(fb, 1, 20)])
+    assert len(m2) == 1 and "__navi__.md" in m2[0], m2
+    assert _missed_navi_nudges(mn_st, [(fa, 1, 20)]) == []  # once per folder
+    mn_ok = {}
+    assert _missed_navi_nudges(mn_ok, [(os.path.join(mn_dir, "__navi__.md"), 1, 20)]) == []
+    assert _missed_navi_nudges(mn_ok, [(fa, 1, 20), (fb, 1, 20)]) == []  # already read __navi__.md
+    shutil.rmtree(mn_dir, ignore_errors=True)
+    hc_st = {}
+    assert _context_nudge(hc_st, 90000, now_ts=1000.0) is None
+    assert _context_nudge(hc_st, 110000, now_ts=1100.0) is None
+    idle_m = _context_nudge(hc_st, 110000, now_ts=1500.0)
+    assert idle_m and ">5 min idle" in idle_m, idle_m
+    assert _context_nudge(hc_st, 115000, now_ts=2000.0) is None  # once per session
+    cap_m = _context_nudge(hc_st, 155000, now_ts=2010.0)
+    assert cap_m and "150,000" in cap_m, cap_m
+    assert _context_nudge(hc_st, 180000, now_ts=2020.0) is None  # once per session
+    ov_hint = classify({}, "rg pattern src/", "x" * 12000, size=12000, cap=AGY_CAP, near=AGY_NEAR)
+    assert "fastsh" in ov_hint and "oc.py" in ov_hint, ov_hint
     print("selftest ok")
 
 

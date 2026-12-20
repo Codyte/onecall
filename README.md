@@ -36,7 +36,7 @@ method in [SKILL.md](SKILL.md); full audit methodology and numbers in [BENCHMARK
   `--summary <sid>`.
 - `scripts/oc.py` — water-filling budget runner with inline `navindex` maps on cut pieces.
 - `scripts/calibrate.py` — replays the hook over your transcripts to set its thresholds.
-- `scripts/audit.py` & `scripts/audit_agy.py` — the measurements above, from your own transcripts.
+- `scripts/audit.py`, `scripts/audit_agy.py` & `scripts/audit_roi.py` — per-host and unified ROI measurements from your own transcripts.
 - `scripts/measure.py` — prefix size, weighted window growth by tool, and cost split.
 - `scripts/ab/` — `run.sh <repo>` runs `task.txt` headless under both methods; `report.py`
   compares them.

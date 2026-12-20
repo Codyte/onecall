@@ -1,11 +1,11 @@
 <!-- ====================== BEGIN NAV INDEX ====================== -->
 <!-- NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex) -->
-<!--   L6      685B  __navi__ · `onecall/hooks/` — 1 files → code symbols / text NAV ranges -->
+<!--   L6      670B  __navi__ · `hooks/` — 1 files → code symbols / text NAV ranges -->
 <!-- ======================= END NAV INDEX ======================= -->
 
-# __navi__ · `onecall/hooks/` — 1 files → code symbols / text NAV ranges
-<!-- navindex · 2026-12-15 · DO NOT EDIT BY HAND; regen via navindex skill · https://github.com/Codyte/navindex -->
-↑ repo tree: [`../../__navi__.md`](../../__navi__.md)
+# __navi__ · `hooks/` — 1 files → code symbols / text NAV ranges
+<!-- navindex · 2026-12-19 · DO NOT EDIT BY HAND; regen via navindex skill · https://github.com/Codyte/navindex -->
+↑ repo tree: [`../__navi__.md`](../__navi__.md)
 
-- **posttool.py** (751 ln) — 34K
-  <sub>L55:_SCRIPTS  L65:SPILL_PATH_RE  L66:READ_MAP_MIN_LINES  L67:LABEL  L68:TOKEN  L69:MARK  L70:ACTION  L78:result_text  L86:_split_top_cmds  L121:pieces  L128:program  L132:follows  L144:SLICE  L151:depends  L163:siblings  L186:_navi_hint  L194:_cmd_navi_hint  L207:_overflow_map  L233:classify  L286:state_path  L290:load  L298:save  L313:_AGY_META_TOOLS  L316:_pair_tool_calls …+9</sub>
+- **posttool.py** (877 ln) — 40K
+  <sub>L59:_SCRIPTS  L70:SPILL_PATH_RE  L71:POSIX_SEARCH_RE  L76:READ_MAP_MIN_LINES  L77:LABEL  L78:TOKEN  L79:MARK  L80:ACTION  L88:result_text  L96:_split_top_cmds  L131:pieces  L138:program  L142:follows  L154:SLICE  L161:depends  L173:siblings  L196:_navi_hint  L204:_cmd_navi_hint  L217:_overflow_map  L243:classify  L298:state_path  L302:load  L310:save  L325:_AGY_META_TOOLS …+13</sub>

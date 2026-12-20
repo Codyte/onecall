@@ -7,7 +7,7 @@
 <!--   L75     1.7K  4. Measured savings (transparent attribution tiers) -->
 <!--   L97     758B  5. Counterfactual: without `onecall` -->
 <!--   L113    910B  6. Remaining opportunities & limitations -->
-<!--   L128    493B  7. Reproduce on your own transcripts -->
+<!--   L128    607B  7. Reproduce on your own transcripts -->
 <!-- ======================= END NAV INDEX ======================= -->
 
 # onecall — benchmark & production telemetry
@@ -128,6 +128,9 @@ Even with ~80% shell batching, the audit exposes concrete waste still on the tab
 ## 7. Reproduce on your own transcripts
 
 ```bash
+# Unified ROI report across both Antigravity & Claude Code (reproduces Tables 2–5)
+python scripts/audit_roi.py
+
 # Claude Code — shell batching, fixed overhead, overflows, and chained lookups
 python scripts/audit.py
 
