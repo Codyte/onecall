@@ -1,8 +1,3 @@
-<!-- ====================== BEGIN NAV INDEX ====================== -->
-<!-- NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex) -->
-<!--   L6      664B  __navi__ · `hooks/` — 1 files → code symbols / text NAV ranges -->
-<!-- ======================= END NAV INDEX ======================= -->
-
 # __navi__ · `hooks/` — 1 files → code symbols / text NAV ranges
 <!-- navindex · 2026-12-20 · DO NOT EDIT BY HAND; regen via navindex skill · https://github.com/Codyte/navindex -->
 ↑ repo tree: [`../__navi__.md`](../__navi__.md)

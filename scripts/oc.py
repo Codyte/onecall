@@ -39,8 +39,8 @@ its full output is spilled to <tmp>/oc/..., path in the label line (Read it with
 #   L326    145B  _split_directive
 #   L333    1.6K  run
 #   L366    839B  spiller
-#   L394    427B  default_shell
-#   L403    436B  default_budget
+#   L394    368B  default_shell
+#   L403    377B  default_budget
 #   L414    6.6K  selftest
 #   L510    1.7K  main
 # ======================= END NAV INDEX =======================
@@ -395,7 +395,7 @@ def default_shell(env=None, is_windows=None):
     """Default to pwsh on Windows when Antigravity or PowerShell env is active."""
     e = os.environ if env is None else env
     win = (os.name == "nt") if is_windows is None else is_windows
-    if win and (e.get("PSModulePath") or any(e.get(k) for k in ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_APP_DATA_DIR"))):
+    if win and (e.get("PSModulePath") or any(k.startswith("ANTIGRAVITY_") for k in e)):
         return "pwsh"
     return "bash"
 
@@ -406,7 +406,7 @@ def default_budget(env=None):
     raw = e.get("OC_BUDGET", "").strip()
     if raw.isdigit() and int(raw) > 0:
         return int(raw)
-    if any(e.get(k) for k in ("ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_APP_DATA_DIR")):
+    if any(k.startswith("ANTIGRAVITY_") for k in e):
         return 9000
     return 25000
 
