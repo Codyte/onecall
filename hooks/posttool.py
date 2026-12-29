@@ -39,7 +39,7 @@ Per-session counters live in the temp dir; `--summary SESSION_ID` prints them.
 #   L214    291B  _navi_hint
 #   L222    351B  _cmd_navi_hint
 #   L235    1.2K  _overflow_map
-#   L261    5.1K  classify
+#   L261    5.2K  classify
 #   L350    133B  state_path
 #   L354    157B  load
 #   L362    603B  save
@@ -294,7 +294,7 @@ def classify(state, cmd, out, batch=1, rid=None, prompt=None, size=None, cap=CAP
         state["last_err_cmd"] = None
     if size > cap:
         state["overflows"] = state.get("overflows", 0) + 1
-        state["streak"] = 0
+        state["streak"] = state["posix_shell_streak"] = 0
         base = (f"onecall: this result overflowed ({size:,} bytes > ~{cap:,}); output was truncated. "
                 f"Re-run as bounded pieces (sum under {near:,} B) or split into parallel calls instead of reading the saved file whole.")
         if cap == AGY_CAP and "oc.py" not in (cmd or "") and POSIX_SEARCH_RE.search(cmd or ""):
@@ -303,7 +303,7 @@ def classify(state, cmd, out, batch=1, rid=None, prompt=None, size=None, cap=CAP
         return f"{base}\n{omap}" if omap else base
     if size > near:
         state["near"] = state.get("near", 0) + 1
-        state["streak"] = 0
+        state["streak"] = state["posix_shell_streak"] = 0
         return (f"onecall: {size:,} bytes, close to the ~{cap:,}-byte cap where output gets truncated. "
                 "Bound each piece by construction next time.")
     if sibling:
@@ -323,6 +323,19 @@ def classify(state, cmd, out, batch=1, rid=None, prompt=None, size=None, cap=CAP
             return "onecall: use `;` instead of `&&` between independent checks so one failure never cancels the rest."
     else:
         state["and_streak"] = 0
+    state["counted"] = False
+    if size < SMALL and batch == 1 and pieces(cmd) <= 1 and not LABEL.search(cmd) and not ACTION.search(cmd):
+        state["streak"] = state.get("streak", 0) + 1
+        state["counted"] = True
+        if state["streak"] >= STREAK:
+            state["streak"] = state["counted"] = state["posix_shell_streak"] = 0
+            state["nudges"] = state.get("nudges", 0) + 1
+            msg = (f"onecall: {STREAK} small single-piece calls in a row. If they did not depend on each other, "
+                   "they were one layer: one call with `=== N ===` labels. Each round-trip re-reads the whole window.")
+            nh = _cmd_navi_hint(cmd)
+            return f"{msg}\n{nh}" if nh else msg
+        return None
+    state["streak"] = 0
     if (cmd and not ACTION.search(cmd) and not PS_ONLY_RE.search(cmd) and "oc.py" not in cmd
             and PURE_POSIX_RE.match(cmd) and _fastsh_available()):
         state["posix_shell_streak"] = state.get("posix_shell_streak", 0) + 1
@@ -331,19 +344,6 @@ def classify(state, cmd, out, batch=1, rid=None, prompt=None, size=None, cap=CAP
             return "onecall: 2+ pure POSIX reads in shell — route rg/fd/outline/slice/git-read via fastsh run_batch (in-process, bounded)."
     else:
         state["posix_shell_streak"] = 0
-    state["counted"] = False
-    if size < SMALL and batch == 1 and pieces(cmd) <= 1 and not LABEL.search(cmd) and not ACTION.search(cmd):
-        state["streak"] = state.get("streak", 0) + 1
-        state["counted"] = True
-        if state["streak"] >= STREAK:
-            state["streak"] = state["counted"] = 0
-            state["nudges"] = state.get("nudges", 0) + 1
-            msg = (f"onecall: {STREAK} small single-piece calls in a row. If they did not depend on each other, "
-                   "they were one layer: one call with `=== N ===` labels. Each round-trip re-reads the whole window.")
-            nh = _cmd_navi_hint(cmd)
-            return f"{msg}\n{nh}" if nh else msg
-        return None
-    state["streak"] = 0
     return None
 
 
