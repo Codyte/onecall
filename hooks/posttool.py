@@ -15,46 +15,49 @@ Per-session counters live in the temp dir; `--summary SESSION_ID` prints them.
 """
 # ====================== BEGIN NAV INDEX ======================
 # NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-#   L62     469B  _SCRIPTS
-#   L73      84B  SPILL_PATH_RE
-#   L74     185B  POSIX_SEARCH_RE
-#   L79     123B  ERR_OUT_RE
-#   L80      69B  SLEEP_RE
-#   L81      25B  READ_MAP_MIN_LINES
-#   L82      94B  LABEL
-#   L83      86B  TOKEN
-#   L84      90B  MARK
-#   L85     312B  ACTION
-#   L93     233B  result_text
-#   L101    971B  _split_top_cmds
-#   L136    298B  pieces
-#   L143     82B  program
-#   L147    742B  follows
-#   L159    201B  SLICE
-#   L166    724B  depends
-#   L178    970B  siblings
-#   L201    291B  _navi_hint
-#   L209    351B  _cmd_navi_hint
-#   L222    1.2K  _overflow_map
-#   L248    4.6K  classify
-#   L329    133B  state_path
-#   L333    157B  load
-#   L341    603B  save
-#   L356     70B  _AGY_META_TOOLS
-#   L359    1.6K  _pair_tool_calls
-#   L400    2.8K  antigravity_recent_runs
-#   L468    1.7K  _large_read_maps
-#   L511    1.3K  _missed_navi_nudges
-#   L543    1.0K  _context_nudge
-#   L561    1.1K  _antigravity_latest_ctx
-#   L592    1.1K  handle_antigravity
-#   L622    445B  _rtk_grep_nudge
-#   L633    417B  _handle_claude_read
-#   L645    1.2K  _claude_latest_ctx
-#   L678    1.6K  main
-#   L722    877B  should_block
-#   L738    544B  pre
-#   L752     14K  selftest
+#   L65     469B  _SCRIPTS
+#   L76      84B  SPILL_PATH_RE
+#   L77     185B  POSIX_SEARCH_RE
+#   L82     123B  ERR_OUT_RE
+#   L83      69B  SLEEP_RE
+#   L84     127B  PURE_POSIX_RE
+#   L85     109B  PS_ONLY_RE
+#   L86      27B  READ_MAP_MIN_LINES
+#   L89     319B  _fastsh_available
+#   L95      94B  LABEL
+#   L96      86B  TOKEN
+#   L97      90B  MARK
+#   L98     312B  ACTION
+#   L106    233B  result_text
+#   L114    971B  _split_top_cmds
+#   L149    298B  pieces
+#   L156     82B  program
+#   L160    742B  follows
+#   L172    201B  SLICE
+#   L179    724B  depends
+#   L191    970B  siblings
+#   L214    291B  _navi_hint
+#   L222    351B  _cmd_navi_hint
+#   L235    1.2K  _overflow_map
+#   L261    5.1K  classify
+#   L350    133B  state_path
+#   L354    157B  load
+#   L362    603B  save
+#   L377     70B  _AGY_META_TOOLS
+#   L380    1.6K  _pair_tool_calls
+#   L421    2.8K  antigravity_recent_runs
+#   L489    1.7K  _large_read_maps
+#   L532    1.3K  _missed_navi_nudges
+#   L564    1.0K  _context_nudge
+#   L582    1.1K  _antigravity_latest_ctx
+#   L613    1.1K  handle_antigravity
+#   L643    445B  _rtk_grep_nudge
+#   L654    417B  _handle_claude_read
+#   L666    1.2K  _claude_latest_ctx
+#   L699    1.6K  main
+#   L743    877B  should_block
+#   L759    544B  pre
+#   L773     14K  selftest
 # ======================= END NAV INDEX =======================
 
 import json, os, re, sys, tempfile, time
@@ -78,7 +81,17 @@ POSIX_SEARCH_RE = re.compile(
 )
 ERR_OUT_RE = re.compile(r"(?:Command exited with code|Exit code:?)\s+[1-9]\d*|Traceback \(most recent call last\):", re.I)
 SLEEP_RE = re.compile(r"(?:^|[;\s|&])(?:sleep|Start-Sleep)\b", re.I)
+PURE_POSIX_RE = re.compile(r"^\s*(?:rg|grep|fd|find|cat|head|tail|wc|diff|jq|sed|awk|git\s+(?:status|log|diff|show))\b", re.I)
+PS_ONLY_RE = re.compile(r"\b(?:Get-|Select-|Where-|ForEach-|Out-|Set-|New-|Remove-|pwsh|\.ps1|\$\w+)", re.I)
 READ_MAP_MIN_LINES = 400
+
+
+def _fastsh_available():
+    """True when fastsh.exe is installed locally (never nudges on machines without fastsh)."""
+    local = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    return os.path.isfile(os.path.join(local, "fastsh", "fastsh.exe")) or bool(
+        os.environ.get("FASTSH_AVAILABLE")
+    )
 LABEL = re.compile(r"=== ?[\d.]+|\boc\.py\b")  # oc.py is a whole layer, never a single piece
 TOKEN = re.compile(r"[\w./\\:-]{6,}|\b\d{3,}\b")  # candidate paths, identifiers, ids
 MARK = re.compile(r"[/\\._]|\d")  # a candidate counts only with a path/identifier marker
@@ -310,6 +323,14 @@ def classify(state, cmd, out, batch=1, rid=None, prompt=None, size=None, cap=CAP
             return "onecall: use `;` instead of `&&` between independent checks so one failure never cancels the rest."
     else:
         state["and_streak"] = 0
+    if (cmd and not ACTION.search(cmd) and not PS_ONLY_RE.search(cmd) and "oc.py" not in cmd
+            and PURE_POSIX_RE.match(cmd) and _fastsh_available()):
+        state["posix_shell_streak"] = state.get("posix_shell_streak", 0) + 1
+        if state["posix_shell_streak"] >= 2:
+            state["posix_shell_streak"] = 0
+            return "onecall: 2+ pure POSIX reads in shell — route rg/fd/outline/slice/git-read via fastsh run_batch (in-process, bounded)."
+    else:
+        state["posix_shell_streak"] = 0
     state["counted"] = False
     if size < SMALL and batch == 1 and pieces(cmd) <= 1 and not LABEL.search(cmd) and not ACTION.search(cmd):
         state["streak"] = state.get("streak", 0) + 1
@@ -957,6 +978,15 @@ def selftest():
     assert classify(and_st, "ls && pwd", "a" * 3000) is None
     and_m2 = classify(and_st, "rg a && rg b", "a" * 3000)
     assert and_m2 and "`;`" in and_m2, and_m2
+    # Wave 4d: pure POSIX read-only streak -> fastsh nudge (zero false positives on PS/ACTION)
+    os.environ["FASTSH_AVAILABLE"] = "1"
+    fs_st = {}
+    assert classify(fs_st, "rg foo src/", "x" * 2500) is None
+    fs_m2 = classify(fs_st, "fd .py src/", "x" * 2500)
+    assert fs_m2 and "fastsh run_batch" in fs_m2, fs_m2
+    assert classify(fs_st, "Get-ChildItem src/ | Select-Object -First 5", "x" * 2500) is None
+    assert classify(fs_st, "git commit -m ok", "ok") is None
+    os.environ.pop("FASTSH_AVAILABLE", None)
     print("selftest ok")
 
 
