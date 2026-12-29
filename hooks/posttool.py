@@ -36,7 +36,7 @@ Per-session counters live in the temp dir; `--summary SESSION_ID` prints them.
 #   L201    291B  _navi_hint
 #   L209    351B  _cmd_navi_hint
 #   L222    1.2K  _overflow_map
-#   L248    4.5K  classify
+#   L248    4.6K  classify
 #   L329    133B  state_path
 #   L333    157B  load
 #   L341    603B  save
@@ -300,7 +300,7 @@ def classify(state, cmd, out, batch=1, rid=None, prompt=None, size=None, cap=CAP
     if retry_msg:
         state["streak"] = 0
         return retry_msg
-    if cmd and SLEEP_RE.search(cmd):
+    if cmd and any(SLEEP_RE.match(s.strip()) for s in _split_top_cmds(cmd)):
         state["sleeps"] = state.get("sleeps", 0) + 1
         return "onecall: shell sleep/Start-Sleep detected — never poll with sleep; let background tasks notify reactively."
     if cmd and "&&" in cmd and not ACTION.search(cmd) and not re.match(r"^\s*cd\s+[^;&]+&&\s*[^&]+$", cmd):
@@ -948,6 +948,7 @@ def selftest():
     # Wave 4c: sleep/Start-Sleep guard + && guard on independent read-only checks
     sl_m = classify({}, "sleep 5; echo ok", "ok")
     assert sl_m and "sleep" in sl_m.lower(), sl_m
+    assert classify({}, 'git commit -m "warn on sleep"', "ok") is None
     and_lbl = classify({}, "echo === 1 === && ls && echo === 2 === && pwd", "ok")
     assert and_lbl and "`;`" in and_lbl, and_lbl
     assert classify({}, "git add a.py && git commit -m x", "ok") is None
