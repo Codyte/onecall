@@ -15,45 +15,46 @@ Per-session counters live in the temp dir; `--summary SESSION_ID` prints them.
 """
 # ====================== BEGIN NAV INDEX ======================
 # NAV INDEX — auto-generated symbol map (refresh via the navindex skill: https://github.com/Codyte/navindex)
-#   L61     469B  _SCRIPTS
-#   L72      84B  SPILL_PATH_RE
-#   L73     185B  POSIX_SEARCH_RE
-#   L78     123B  ERR_OUT_RE
-#   L79      25B  READ_MAP_MIN_LINES
-#   L80      94B  LABEL
-#   L81      86B  TOKEN
-#   L82      90B  MARK
-#   L83     312B  ACTION
-#   L91     233B  result_text
-#   L99     971B  _split_top_cmds
-#   L134    298B  pieces
-#   L141     82B  program
-#   L145    742B  follows
-#   L157    201B  SLICE
-#   L164    724B  depends
-#   L176    970B  siblings
-#   L199    291B  _navi_hint
-#   L207    351B  _cmd_navi_hint
-#   L220    1.2K  _overflow_map
-#   L246    3.9K  classify
-#   L317    133B  state_path
-#   L321    157B  load
-#   L329    603B  save
-#   L344     70B  _AGY_META_TOOLS
-#   L347    1.6K  _pair_tool_calls
-#   L388    2.8K  antigravity_recent_runs
-#   L456    1.7K  _large_read_maps
-#   L499    1.3K  _missed_navi_nudges
-#   L531    984B  _context_nudge
-#   L549    1.1K  _antigravity_latest_ctx
-#   L580    1.1K  handle_antigravity
-#   L610    445B  _rtk_grep_nudge
-#   L621    417B  _handle_claude_read
-#   L633    1.2K  _claude_latest_ctx
-#   L666    1.6K  main
-#   L710    877B  should_block
-#   L726    544B  pre
-#   L740     13K  selftest
+#   L62     469B  _SCRIPTS
+#   L73      84B  SPILL_PATH_RE
+#   L74     185B  POSIX_SEARCH_RE
+#   L79     123B  ERR_OUT_RE
+#   L80      69B  SLEEP_RE
+#   L81      25B  READ_MAP_MIN_LINES
+#   L82      94B  LABEL
+#   L83      86B  TOKEN
+#   L84      90B  MARK
+#   L85     312B  ACTION
+#   L93     233B  result_text
+#   L101    971B  _split_top_cmds
+#   L136    298B  pieces
+#   L143     82B  program
+#   L147    742B  follows
+#   L159    201B  SLICE
+#   L166    724B  depends
+#   L178    970B  siblings
+#   L201    291B  _navi_hint
+#   L209    351B  _cmd_navi_hint
+#   L222    1.2K  _overflow_map
+#   L248    4.5K  classify
+#   L329    133B  state_path
+#   L333    157B  load
+#   L341    603B  save
+#   L356     70B  _AGY_META_TOOLS
+#   L359    1.6K  _pair_tool_calls
+#   L400    2.8K  antigravity_recent_runs
+#   L468    1.7K  _large_read_maps
+#   L511    1.3K  _missed_navi_nudges
+#   L543    1.0K  _context_nudge
+#   L561    1.1K  _antigravity_latest_ctx
+#   L592    1.1K  handle_antigravity
+#   L622    445B  _rtk_grep_nudge
+#   L633    417B  _handle_claude_read
+#   L645    1.2K  _claude_latest_ctx
+#   L678    1.6K  main
+#   L722    877B  should_block
+#   L738    544B  pre
+#   L752     14K  selftest
 # ======================= END NAV INDEX =======================
 
 import json, os, re, sys, tempfile, time
@@ -76,6 +77,7 @@ POSIX_SEARCH_RE = re.compile(
     re.I,
 )
 ERR_OUT_RE = re.compile(r"(?:Command exited with code|Exit code:?)\s+[1-9]\d*|Traceback \(most recent call last\):", re.I)
+SLEEP_RE = re.compile(r"(?:^|[;\s|&])(?:sleep|Start-Sleep)\b", re.I)
 READ_MAP_MIN_LINES = 400
 LABEL = re.compile(r"=== ?[\d.]+|\boc\.py\b")  # oc.py is a whole layer, never a single piece
 TOKEN = re.compile(r"[\w./\\:-]{6,}|\b\d{3,}\b")  # candidate paths, identifiers, ids
@@ -298,6 +300,16 @@ def classify(state, cmd, out, batch=1, rid=None, prompt=None, size=None, cap=CAP
     if retry_msg:
         state["streak"] = 0
         return retry_msg
+    if cmd and SLEEP_RE.search(cmd):
+        state["sleeps"] = state.get("sleeps", 0) + 1
+        return "onecall: shell sleep/Start-Sleep detected — never poll with sleep; let background tasks notify reactively."
+    if cmd and "&&" in cmd and not ACTION.search(cmd) and not re.match(r"^\s*cd\s+[^;&]+&&\s*[^&]+$", cmd):
+        state["and_streak"] = state.get("and_streak", 0) + 1
+        if LABEL.search(cmd) or state["and_streak"] >= 2:
+            state["and_streak"] = 0
+            return "onecall: use `;` instead of `&&` between independent checks so one failure never cancels the rest."
+    else:
+        state["and_streak"] = 0
     state["counted"] = False
     if size < SMALL and batch == 1 and pieces(cmd) <= 1 and not LABEL.search(cmd) and not ACTION.search(cmd):
         state["streak"] = state.get("streak", 0) + 1
@@ -535,12 +547,12 @@ def _context_nudge(state, ctx, now_ts=None, cap_tok=HANDOFF_CAP, idle_ctx=HANDOF
     if ctx >= cap_tok and not state.get("handoff_150k_nudged"):
         state["handoff_150k_nudged"] = True
         msg = (f"handoff: context reached {ctx:,} tokens (>= {cap_tok:,}). "
-               "Finish the current step cleanly and run /handoff to avoid high re-read cost.")
+               "Finish the current step cleanly and run /compact <next step> (same host/model) or /handoff to avoid high re-read cost.")
     elif (ctx >= idle_ctx and prev_ts is not None and now_ts is not None
           and (now_ts - prev_ts) > idle_sec and not state.get("handoff_idle_nudged")):
         state["handoff_idle_nudged"] = True
         msg = (f"handoff: >5 min idle at {ctx:,} tokens (prompt cache likely expired). "
-               "Consider /handoff before heavy new work.")
+               "Consider /compact <next step> or /handoff before heavy new work.")
     if now_ts is not None:
         state["last_ts"] = now_ts
     return msg
@@ -933,6 +945,17 @@ def selftest():
     c_ctx, c_ep = _claude_latest_ctx(cf.name)
     assert c_ctx == 161500 and c_ep is not None
     os.remove(cf.name)
+    # Wave 4c: sleep/Start-Sleep guard + && guard on independent read-only checks
+    sl_m = classify({}, "sleep 5; echo ok", "ok")
+    assert sl_m and "sleep" in sl_m.lower(), sl_m
+    and_lbl = classify({}, "echo === 1 === && ls && echo === 2 === && pwd", "ok")
+    assert and_lbl and "`;`" in and_lbl, and_lbl
+    assert classify({}, "git add a.py && git commit -m x", "ok") is None
+    assert classify({}, "cd foo && ls", "ok") is None
+    and_st = {}
+    assert classify(and_st, "ls && pwd", "a" * 3000) is None
+    and_m2 = classify(and_st, "rg a && rg b", "a" * 3000)
+    assert and_m2 and "`;`" in and_m2, and_m2
     print("selftest ok")
 
 
